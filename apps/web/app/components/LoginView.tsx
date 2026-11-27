@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useRef } from 'react';
 import Link from 'next/link';
 import ReCAPTCHA from 'react-google-recaptcha';
 import { User, Lock, ArrowLeft } from './Icons';
@@ -39,9 +39,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
   } = useAuthLogic();
 
   const siteKey = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY || '6LewkCcuAAAAAE8F5Fk7SQ6Gl4xNdHT31yGPAHuR';
+  const recaptchaRef = useRef<ReCAPTCHA>(null);
 
   const onSubmit = (e: React.FormEvent) => {
-    handleLoginSubmit(e, onSuccess);
+    handleLoginSubmit(e, onSuccess, () => {
+      recaptchaRef.current?.reset();
+    });
   };
 
   const rightFormPane = (
@@ -143,6 +146,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           {/* Google reCAPTCHA v2 Checkbox */}
           <div style={{ margin: '14px 0 16px', display: 'flex', justifyContent: 'center' }}>
             <ReCAPTCHA
+              ref={recaptchaRef}
               sitekey={siteKey}
               onChange={(token) => setLoginRecaptchaToken(token || '')}
               onExpired={() => setLoginRecaptchaToken('')}

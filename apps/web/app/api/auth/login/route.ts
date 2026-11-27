@@ -22,6 +22,7 @@ export async function POST(request: Request) {
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     const password = typeof body.password === 'string' ? body.password : '';
     const recaptchaToken = typeof body.recaptchaToken === 'string' ? body.recaptchaToken : '';
+    const rememberMe = Boolean(body.rememberMe);
 
     if (!email || !password) {
       return NextResponse.json(
@@ -130,17 +131,19 @@ export async function POST(request: Request) {
     // 5. Reset Rate Limit on Successful Password Match
     resetLoginAttempts(rateLimitKey);
 
-    // 6. Issue Cryptographic HS256 JWT
+    // 6. Issue Cryptographic HS256 JWT (30 days if "Ingat saya", else 24 hours)
     const token = await signUserJwt({
       sub: profile.id,
       email: profile.email,
       name: profile.full_name,
       role: profile.role || 'user',
+      expiresIn: rememberMe ? '30d' : '24h',
     });
 
     const response = NextResponse.json({
       success: true,
       message: 'Login berhasil.',
+      rememberMe,
       user: {
         id: profile.id,
         name: profile.full_name,
@@ -150,12 +153,13 @@ export async function POST(request: Request) {
     });
 
     // 7. Set HTTP-Only, Secure, SameSite=Lax Cookie
+    // When rememberMe is true, persist for 30 days; otherwise set a browser session cookie
     response.cookies.set('tembox_auth_token', token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: 24 * 60 * 60, // 24 hours
+      ...(rememberMe ? { maxAge: 30 * 24 * 60 * 60 } : {}),
     });
 
     return response;

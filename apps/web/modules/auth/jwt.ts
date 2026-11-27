@@ -32,6 +32,7 @@ export async function signUserJwt(payload: {
   name: string;
   role?: string;
   google_verified?: boolean;
+  expiresIn?: string;
 }): Promise<string> {
   const secretKey = getJwtSecretKey();
   return await new SignJWT({
@@ -43,7 +44,7 @@ export async function signUserJwt(payload: {
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(payload.sub)
     .setIssuedAt()
-    .setExpirationTime('24h')
+    .setExpirationTime(payload.expiresIn || '24h')
     .sign(secretKey);
 }
 

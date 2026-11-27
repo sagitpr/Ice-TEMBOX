@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { setStoredAuthSession } from '../modules/auth/useAuthSession';
+
+const REMEMBER_EMAIL_KEY = 'tembox_remember_email';
 
 export function useAuthLogic() {
   const router = useRouter();
@@ -15,6 +17,20 @@ export function useAuthLogic() {
   const [loginRecaptchaToken, setLoginRecaptchaToken] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginErrorMsg, setLoginErrorMsg] = useState('');
+
+  // Restore remembered email on mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const savedEmail = localStorage.getItem(REMEMBER_EMAIL_KEY);
+      if (savedEmail) {
+        setLoginEmail(savedEmail);
+        setRememberMe(true);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   // ----------------------------------------------------
   // REGISTRATION & OTP STATE
@@ -35,7 +51,11 @@ export function useAuthLogic() {
   // ----------------------------------------------------
   // LOGIN SUBMIT (Real API verification with reCAPTCHA v2)
   // ----------------------------------------------------
-  const handleLoginSubmit = async (e: React.FormEvent, onSuccess?: () => void) => {
+  const handleLoginSubmit = async (
+    e: React.FormEvent,
+    onSuccess?: () => void,
+    onResetRecaptcha?: () => void
+  ) => {
     e.preventDefault();
     setLoginErrorMsg('');
 
@@ -47,13 +67,15 @@ export function useAuthLogic() {
     setLoginLoading(true);
 
     try {
+      const cleanEmail = loginEmail.trim().toLowerCase();
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: loginEmail.trim().toLowerCase(),
+          email: cleanEmail,
           password: loginPassword,
           recaptchaToken: loginRecaptchaToken,
+          rememberMe,
         }),
       });
 
@@ -61,8 +83,23 @@ export function useAuthLogic() {
 
       if (!res.ok) {
         setLoginErrorMsg(data.error || 'Email atau password salah.');
+        setLoginRecaptchaToken('');
+        onResetRecaptcha?.();
         setLoginLoading(false);
         return;
+      }
+
+      // Persist or clear remembered email based on "Ingat saya"
+      if (typeof window !== 'undefined') {
+        try {
+          if (rememberMe) {
+            localStorage.setItem(REMEMBER_EMAIL_KEY, cleanEmail);
+          } else {
+            localStorage.removeItem(REMEMBER_EMAIL_KEY);
+          }
+        } catch {
+          // Ignore storage errors
+        }
       }
 
       // Store authenticated session cache
@@ -84,6 +121,8 @@ export function useAuthLogic() {
     } catch (err: unknown) {
       console.error('[Login Submission Error]:', err);
       setLoginErrorMsg('Gagal terhubung ke server autentikasi.');
+      setLoginRecaptchaToken('');
+      onResetRecaptcha?.();
     } finally {
       setLoginLoading(false);
     }
