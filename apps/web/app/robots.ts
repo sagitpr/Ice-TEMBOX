@@ -18,6 +18,7 @@ export default function robots(): MetadataRoute.Robots {
           '/pencarian/*',
           '/about',
           '/contact',
+          '/kebijakan-cookie',
           '/login',
           '/register',
         ],

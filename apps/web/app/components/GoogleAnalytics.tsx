@@ -109,14 +109,23 @@ export function GoogleAnalytics({ gaId, googleAdsId, metaPixelId }: GoogleAnalyt
     }
 
     const handleConsentUpdate = (event: Event) => {
-      const customEvent = event as CustomEvent<{ consent: string }>;
+      const customEvent = event as CustomEvent<{
+        consent: string;
+        analytics?: boolean;
+        marketing?: boolean;
+      }>;
       const win = window as unknown as { gtag?: (...args: unknown[]) => void };
-      if (customEvent.detail?.consent === 'accepted' && typeof win.gtag === 'function') {
+      if (typeof win.gtag === 'function' && customEvent.detail) {
+        const allowAnalytics =
+          customEvent.detail.analytics ?? customEvent.detail.consent === 'accepted';
+        const allowMarketing =
+          customEvent.detail.marketing ?? customEvent.detail.consent === 'accepted';
+
         win.gtag('consent', 'update', {
-          ad_storage: 'granted',
-          ad_user_data: 'granted',
-          ad_personalization: 'granted',
-          analytics_storage: 'granted',
+          ad_storage: allowMarketing ? 'granted' : 'denied',
+          ad_user_data: allowMarketing ? 'granted' : 'denied',
+          ad_personalization: allowMarketing ? 'granted' : 'denied',
+          analytics_storage: allowAnalytics ? 'granted' : 'granted',
         });
       }
     };
