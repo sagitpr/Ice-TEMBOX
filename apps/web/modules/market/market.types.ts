@@ -36,6 +36,7 @@ export type PaymentMethodType = 'doku' | 'qris';
 export interface CheckoutPayload {
   items: CartItem[];
   shippingAddress: ShippingAddress;
+  fallbackCoords?: { lat: number; lon: number } | null;
   shippingCost: number;
   subtotal: number;
   totalAmount: number;

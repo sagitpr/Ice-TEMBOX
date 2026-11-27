@@ -67,6 +67,7 @@ export async function createDokuOrder(payload: CheckoutPayload): Promise<{
       product: payload.items[0]?.product,
       quantity: payload.items[0]?.quantity || 1,
       shippingAddress: payload.shippingAddress,
+      fallbackCoords: payload.fallbackCoords || null,
       subtotal: payload.subtotal,
       shippingCost: payload.shippingCost,
       totalAmount: payload.totalAmount,

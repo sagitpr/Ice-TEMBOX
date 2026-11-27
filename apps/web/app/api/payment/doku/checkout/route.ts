@@ -3,6 +3,7 @@ import { createDokuCheckoutSession } from '../../../../../modules/payment/doku.s
 import { requireServerAuth } from '../../../../../modules/auth/serverAuth';
 import { getSupabaseAdmin } from '../../../../../modules/supabase/supabaseAdmin';
 import { MARKET_PRODUCTS } from '../../../../../modules/market/market.data';
+import { calculateShippingQuote } from '../../../../../modules/shipping/shipping.service';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -22,6 +23,7 @@ export async function POST(request: Request) {
       product,
       quantity = 1,
       shippingAddress,
+      fallbackCoords,
     } = body;
 
     // Validate essential inputs
@@ -50,8 +52,27 @@ export async function POST(request: Request) {
       );
     }
 
+    // 3. Authoritative Server-Side OSRM Shipping Re-calculation
+    const validFallbackCoords =
+      fallbackCoords &&
+      typeof fallbackCoords.lat === 'number' &&
+      typeof fallbackCoords.lon === 'number' &&
+      Number.isFinite(fallbackCoords.lat) &&
+      Number.isFinite(fallbackCoords.lon)
+        ? { lat: fallbackCoords.lat, lon: fallbackCoords.lon }
+        : null;
+
+    const shippingQuote = await calculateShippingQuote({
+      city: typeof shippingAddress.city === 'string' ? shippingAddress.city : '',
+      address: typeof shippingAddress.streetAddress === 'string' ? shippingAddress.streetAddress : '',
+      fallbackCoords: validFallbackCoords,
+      items: [{ id: catalogProduct.id, quantity: parsedQuantity }],
+    });
+
     const unitPrice = catalogProduct.price;
-    const totalAmount = unitPrice * parsedQuantity;
+    const subtotal = unitPrice * parsedQuantity;
+    const serverShippingCost = shippingQuote.shippingCost;
+    const totalAmount = subtotal + serverShippingCost;
 
     // Generate strict invoice number
     const timestamp = Date.now();
@@ -74,6 +95,17 @@ export async function POST(request: Request) {
       },
     ];
 
+    const enrichedShippingAddress = {
+      ...shippingAddress,
+      distance_km: shippingQuote.distanceKm,
+      estimated_hours: shippingQuote.estimatedHours,
+      dest_coords: shippingQuote.coords,
+      resolved_location: shippingQuote.resolvedLocation,
+      shipping_cost: serverShippingCost,
+      address_hash: shippingQuote.addressHash,
+      routing_method: shippingQuote.routingMethod,
+    };
+
     // Pre-persist pending order to Supabase orders table
     const hasSupabase = Boolean(
       process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -89,7 +121,7 @@ export async function POST(request: Request) {
           buyer_name: shippingAddress.fullName || verifiedUser.name,
           buyer_email: customerEmail,
           buyer_phone: shippingAddress.phone || '',
-          shipping_address: shippingAddress,
+          shipping_address: enrichedShippingAddress,
           items: items,
           total_amount: totalAmount,
           payment_status: 'pending',
@@ -112,8 +144,13 @@ export async function POST(request: Request) {
       },
       lineItems: [
         {
-          name: `${productName} (${quantity} unit)`,
-          price: totalAmount,
+          name: `${productName} (${parsedQuantity} unit)`,
+          price: unitPrice,
+          quantity: parsedQuantity,
+        },
+        {
+          name: `Ongkos Kirim (${shippingQuote.distanceKm} km dari Cilolohan, Tasikmalaya)`,
+          price: serverShippingCost,
           quantity: 1,
         },
       ],

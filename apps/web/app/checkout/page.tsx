@@ -17,6 +17,9 @@ function CheckoutContent() {
     shippingAddress,
     updateAddressField,
     shippingCost,
+    distanceKm,
+    estimatedHours,
+    resolvedLocation,
     calculatingShipping,
     subtotal,
     totalAmount,
@@ -395,11 +398,20 @@ function CheckoutContent() {
                   <span>Subtotal ({quantity} unit)</span>
                   <span style={{ color: '#FFFFFF', fontWeight: 600 }}>{formatRupiah(subtotal)}</span>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px', color: '#94A3B8' }}>
-                  <span>Ongkos Kirim</span>
-                  <span style={{ color: '#FFFFFF', fontWeight: 600 }}>
-                    {calculatingShipping ? 'Menghitung...' : formatRupiah(shippingCost)}
-                  </span>
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13.5px', color: '#94A3B8' }}>
+                    <span>Ongkos Kirim</span>
+                    <span style={{ color: '#FFFFFF', fontWeight: 600 }}>
+                      {calculatingShipping ? 'Menghitung...' : formatRupiah(shippingCost)}
+                    </span>
+                  </div>
+                  {distanceKm !== null && !calculatingShipping && (
+                    <p style={{ fontSize: '12px', color: '#7DDCE8', margin: '4px 0 0 0' }}>
+                      &plusmn;{distanceKm} km dari Cilolohan, Tasikmalaya
+                      {resolvedLocation ? ` ke ${resolvedLocation}` : ''}
+                      {estimatedHours ? ` (est. ${estimatedHours} jam)` : ''}
+                    </p>
+                  )}
                 </div>
                 <div
                   style={{
