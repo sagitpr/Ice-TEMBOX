@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { Suspense } from 'react';
 import { Plus_Jakarta_Sans } from 'next/font/google';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -128,6 +129,7 @@ export const metadata: Metadata = {
   },
   verification: {
     google: [
+      'EJVtYpgGjL32E3y3IRJFKNzblqBS_zOrSMXdp7HypSI',
       'google835db05cba2f9052',
       't11aB7h55yknoLd2mUNHP546wltGH0gF1mrbh4ZMb6E',
     ],
@@ -210,7 +212,13 @@ export default function RootLayout({
         />
       </head>
       <body className={plusJakartaSans.className} suppressHydrationWarning>
-        <GoogleAnalytics gaId={process.env.NEXT_PUBLIC_GA_ID} />
+        <Suspense fallback={null}>
+          <GoogleAnalytics
+            gaId={process.env.NEXT_PUBLIC_GA_ID}
+            googleAdsId={process.env.NEXT_PUBLIC_GOOGLE_ADS_ID}
+            metaPixelId={process.env.NEXT_PUBLIC_META_PIXEL_ID}
+          />
+        </Suspense>
         <PersistentBackgroundVideo />
         <div style={{ position: 'relative', zIndex: 1, minHeight: '100vh' }}>
           {children}

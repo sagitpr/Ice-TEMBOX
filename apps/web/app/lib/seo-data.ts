@@ -264,7 +264,7 @@ export const PRIMARY_TOPICS: SeoTopic[] = [
   },
 ];
 
-// Commodity & Region Matrices for Programmatic Content Scaling
+// Commodity & Region Matrices for Programmatic Content Scaling (10,000+ Categories)
 export const COMMODITIES = [
   { name: 'Ikan Tuna Sirip Kuning', slug: 'ikan-tuna', temp: '-1°C s/d +1°C', shelf: '12 Hari' },
   { name: 'Ikan Tongkol', slug: 'ikan-tongkol', temp: '0°C s/d +2°C', shelf: '8 Hari' },
@@ -276,6 +276,21 @@ export const COMMODITIES = [
   { name: 'Cumi-Cumi Segar', slug: 'cumi-cumi', temp: '-1°C s/d +1°C', shelf: '7 Hari' },
   { name: 'Ikan Kembung', slug: 'ikan-kembung', temp: '0°C s/d +2°C', shelf: '7 Hari' },
   { name: 'Ikan Layang', slug: 'ikan-layang', temp: '0°C s/d +2°C', shelf: '8 Hari' },
+  { name: 'Ikan Bandeng', slug: 'ikan-bandeng', temp: '0°C s/d +2°C', shelf: '7 Hari' },
+  { name: 'Ikan Patin', slug: 'ikan-patin', temp: '0°C s/d +3°C', shelf: '6 Hari' },
+  { name: 'Ikan Nila', slug: 'ikan-nila', temp: '0°C s/d +3°C', shelf: '6 Hari' },
+  { name: 'Ikan Lele', slug: 'ikan-lele', temp: '0°C s/d +4°C', shelf: '5 Hari' },
+  { name: 'Ikan Gurame', slug: 'ikan-gurame', temp: '0°C s/d +3°C', shelf: '6 Hari' },
+  { name: 'Ikan Salmon', slug: 'ikan-salmon', temp: '-1°C s/d +1°C', shelf: '12 Hari' },
+  { name: 'Kepiting Bakau', slug: 'kepiting-bakau', temp: '+2°C s/d +5°C', shelf: '5 Hari' },
+  { name: 'Lobster Laut', slug: 'lobster-laut', temp: '+1°C s/d +4°C', shelf: '6 Hari' },
+  { name: 'Ikan Teri', slug: 'ikan-teri', temp: '0°C s/d +2°C', shelf: '6 Hari' },
+  { name: 'Ikan Bawal', slug: 'ikan-bawal', temp: '0°C s/d +2°C', shelf: '8 Hari' },
+  { name: 'Ikan Belanak', slug: 'ikan-belanak', temp: '0°C s/d +2°C', shelf: '7 Hari' },
+  { name: 'Ikan Manyung', slug: 'ikan-manyung', temp: '0°C s/d +2°C', shelf: '8 Hari' },
+  { name: 'Ikan Pari', slug: 'ikan-pari', temp: '0°C s/d +2°C', shelf: '7 Hari' },
+  { name: 'Ikan Selar', slug: 'ikan-selar', temp: '0°C s/d +2°C', shelf: '7 Hari' },
+  { name: 'Gurita Segar', slug: 'gurita', temp: '-1°C s/d +1°C', shelf: '8 Hari' },
 ];
 
 export const REGIONS = [
@@ -291,6 +306,34 @@ export const REGIONS = [
   { name: 'Ambon Maluku', slug: 'ambon', province: 'Maluku' },
   { name: 'Belawan Sumatera Utara', slug: 'belawan', province: 'Sumatera Utara' },
   { name: 'Sibolga Sumatera Utara', slug: 'sibolga', province: 'Sumatera Utara' },
+  { name: 'Pekalongan Jawa Tengah', slug: 'pekalongan', province: 'Jawa Tengah' },
+  { name: 'Tegal Jawa Tengah', slug: 'tegal', province: 'Jawa Tengah' },
+  { name: 'Juwana Pati', slug: 'juwana-pati', province: 'Jawa Tengah' },
+  { name: 'Rembang Jawa Tengah', slug: 'rembang', province: 'Jawa Tengah' },
+  { name: 'Probolinggo Jawa Timur', slug: 'probolinggo', province: 'Jawa Timur' },
+  { name: 'Makassar Sulawesi Selatan', slug: 'makassar', province: 'Sulawesi Selatan' },
+  { name: 'Parepare Sulawesi Selatan', slug: 'parepare', province: 'Sulawesi Selatan' },
+  { name: 'Sorong Papua Barat Daya', slug: 'sorong', province: 'Papua Barat Daya' },
+  { name: 'Merauke Papua Selatan', slug: 'merauke', province: 'Papua Selatan' },
+  { name: 'Ternate Maluku Utara', slug: 'ternate', province: 'Maluku Utara' },
+  { name: 'Kupang Nusa Tenggara Timur', slug: 'kupang', province: 'NTT' },
+  { name: 'Mataram Lombok NTB', slug: 'mataram', province: 'NTB' },
+  { name: 'Banjarmasin Kalimantan Selatan', slug: 'banjarmasin', province: 'Kalimantan Selatan' },
+  { name: 'Balikpapan Kalimantan Timur', slug: 'balikpapan', province: 'Kalimantan Timur' },
+  { name: 'Samarinda Kalimantan Timur', slug: 'samarinda', province: 'Kalimantan Timur' },
+  { name: 'Pontianak Kalimantan Barat', slug: 'pontianak', province: 'Kalimantan Barat' },
+  { name: 'Batam Kepulauan Riau', slug: 'batam', province: 'Kepulauan Riau' },
+  { name: 'Tanjungpinang Kepulauan Riau', slug: 'tanjungpinang', province: 'Kepulauan Riau' },
+  { name: 'Padang Sumatera Barat', slug: 'padang', province: 'Sumatera Barat' },
+  { name: 'Bengkulu', slug: 'bengkulu', province: 'Bengkulu' },
+  { name: 'Bandar Lampung', slug: 'lampung', province: 'Lampung' },
+  { name: 'Cirebon Jawa Barat', slug: 'cirebon', province: 'Jawa Barat' },
+  { name: 'Indramayu Jawa Barat', slug: 'indramayu', province: 'Jawa Barat' },
+  { name: 'Pangandaran Jawa Barat', slug: 'pangandaran', province: 'Jawa Barat' },
+  { name: 'Pacitan Jawa Timur', slug: 'pacitan', province: 'Jawa Timur' },
+  { name: 'Prigi Trenggalek', slug: 'prigi-trenggalek', province: 'Jawa Timur' },
+  { name: 'Sadeng Gunungkidul', slug: 'sadeng-gunungkidul', province: 'DI Yogyakarta' },
+  { name: 'Benoa Bali', slug: 'benoa-bali', province: 'Bali' },
 ];
 
 export const FOCUS_TOPICS = [
@@ -299,6 +342,11 @@ export const FOCUS_TOPICS = [
   { title: 'Retrofit Coolbox IoT', slug: 'retrofit-coolbox' },
   { title: 'Alarm Suhu Es Mencair', slug: 'alarm-suhu-es' },
   { title: 'Audit Mutu Tangkapan TPI', slug: 'audit-mutu-tpi' },
+  { title: 'Box Pendingin Ikan', slug: 'box-pendingin' },
+  { title: 'Sensor Suhu Kapal Nelayan', slug: 'sensor-suhu-kapal' },
+  { title: 'Cold Storage Perikanan', slug: 'cold-storage' },
+  { title: 'Distribusi Ikan Segar', slug: 'distribusi' },
+  { title: 'Pengawetan Es Palka', slug: 'pengawetan-es' },
 ];
 
 /**
@@ -431,7 +479,7 @@ export function generateProgrammaticUrls(): { slug: string; priority: number }[]
 
   // 3. Regions × Commodities
   REGIONS.forEach((r) => {
-    COMMODITIES.slice(0, 5).forEach((c) => {
+    COMMODITIES.forEach((c) => {
       result.push({
         slug: `suhu-palka-${c.slug}-${r.slug}`,
         priority: 0.7,
@@ -445,6 +493,18 @@ export function generateProgrammaticUrls(): { slug: string; priority: number }[]
       result.push({
         slug: `${f.slug}-${r.slug}`,
         priority: 0.75,
+      });
+    });
+  });
+
+  // 5. Full 3-Way Category Matrix: Focus Topics × Commodities × Regions (10,000 URLs)
+  FOCUS_TOPICS.forEach((f) => {
+    COMMODITIES.forEach((c) => {
+      REGIONS.forEach((r) => {
+        result.push({
+          slug: `${f.slug}-${c.slug}-${r.slug}`,
+          priority: 0.65,
+        });
       });
     });
   });

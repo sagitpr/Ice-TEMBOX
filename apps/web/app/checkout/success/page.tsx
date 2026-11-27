@@ -4,6 +4,7 @@ import React, { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { PublicHeader } from '../../../components/ui/PublicHeader';
+import { trackPurchase } from '../../lib/tracking';
 import type { OrderResult } from '../../../modules/market/market.types';
 
 function CheckoutSuccessContent() {
@@ -18,7 +19,13 @@ function CheckoutSuccessContent() {
       try {
         const stored = localStorage.getItem('tembox_last_order');
         if (stored) {
-          setOrder(JSON.parse(stored));
+          const parsedOrder = JSON.parse(stored) as OrderResult;
+          setOrder(parsedOrder);
+          trackPurchase(
+            parsedOrder.orderNumber || orderNumberParam || 'INV-TBX',
+            parsedOrder.totalAmount || 0,
+            parsedOrder.paymentMethod || 'doku'
+          );
         } else {
           setOrder({
             orderId: orderIdParam || 'order_demo_102',

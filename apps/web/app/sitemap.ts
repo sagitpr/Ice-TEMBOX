@@ -20,8 +20,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
     priority: 0.9,
   }));
 
-  // High-value programmatic SEO search pages for "ikan", "box", etc.
-  const searchPages: MetadataRoute.Sitemap = generateProgrammaticUrls().slice(0, 30).map((item) => ({
+  // Programmatic SEO search pages (10,000+ categories for "ikan", "box", commodities, ports)
+  const searchPages: MetadataRoute.Sitemap = generateProgrammaticUrls().map((item) => ({
     url: `${baseUrl}/pencarian/${item.slug}`,
     lastModified: now,
     changeFrequency: 'weekly',
@@ -41,6 +41,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
       lastModified: now,
       changeFrequency: 'daily',
       priority: 0.95,
+    },
+    {
+      url: `${baseUrl}/kategori`,
+      lastModified: now,
+      changeFrequency: 'weekly',
+      priority: 0.9,
     },
     {
       url: `${baseUrl}/solusi`,
