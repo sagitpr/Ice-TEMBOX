@@ -20,18 +20,23 @@ export async function POST(request: Request) {
   try {
     // 1. Validate Webhook Secret (Zero-Trust Broker Boundary)
     const webhookSecretEnv = process.env.MQTT_WEBHOOK_SECRET?.trim();
-    if (webhookSecretEnv) {
-      const incomingSecret =
-        request.headers.get('x-webhook-secret') ||
-        request.headers.get('x-broker-secret') ||
-        '';
+    if (!webhookSecretEnv) {
+      return NextResponse.json(
+        { success: false, error: 'MQTT_WEBHOOK_SECRET belum dikonfigurasi pada server.' },
+        { status: 500 }
+      );
+    }
 
-      if (!incomingSecret || incomingSecret !== webhookSecretEnv) {
-        return NextResponse.json(
-          { success: false, error: 'Unauthorized: Invalid or missing x-webhook-secret' },
-          { status: 401 }
-        );
-      }
+    const incomingSecret =
+      request.headers.get('x-webhook-secret') ||
+      request.headers.get('x-broker-secret') ||
+      '';
+
+    if (!incomingSecret || incomingSecret !== webhookSecretEnv) {
+      return NextResponse.json(
+        { success: false, error: 'Unauthorized: Invalid or missing x-webhook-secret' },
+        { status: 401 }
+      );
     }
 
     const rawBody = await request.json().catch(() => ({}));
@@ -52,9 +57,9 @@ export async function POST(request: Request) {
       serialNumber = payload.serial_number || payload.device_code || payload.device_id || '';
     }
 
-    if (!serialNumber) {
+    if (!serialNumber || !/^[A-Za-z0-9_-]{1,64}$/.test(String(serialNumber).trim())) {
       return NextResponse.json(
-        { success: false, error: 'Invalid payload: Missing device serial number or topic' },
+        { success: false, error: 'Invalid payload: Missing or invalid device serial number or topic' },
         { status: 400 }
       );
     }

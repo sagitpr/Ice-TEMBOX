@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { getSupabaseAdmin } from '../../../../modules/supabase/supabaseAdmin';
+import { requireServerAuth } from '../../../../modules/auth/serverAuth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -9,40 +10,22 @@ function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token.trim()).digest('hex');
 }
 
-function extractAuthToken(request: Request): string | null {
-  const authHeader = request.headers.get('authorization');
-  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
-    return authHeader.substring(7).trim();
-  }
-
-  const cookieHeader = request.headers.get('cookie') || '';
-  const cookies = Object.fromEntries(
-    cookieHeader.split(';').map((c) => {
-      const [k, ...v] = c.trim().split('=');
-      return [k, v.join('=')];
-    })
-  );
-
-  return (
-    cookies['tembox_auth_token'] ||
-    cookies['sb-access-token'] ||
-    cookies['sb-auth-token'] ||
-    null
-  );
-}
-
 /**
  * GET /api/iot/devices
- * Lists devices safely: NEVER exposes raw mqtt_token or mqtt_token_hash.
+ * Lists devices safely for the authenticated user ONLY.
  */
 export async function GET(request: Request) {
   try {
+    const authResult = await requireServerAuth(request);
+    if (authResult.response) {
+      return authResult.response;
+    }
+
     const hasSupabase = Boolean(
       process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
     );
 
     if (!hasSupabase) {
-      // Return empty list when Supabase is not configured (honest state, no fake devices)
       return NextResponse.json({
         success: true,
         devices: [],
@@ -50,17 +33,7 @@ export async function GET(request: Request) {
     }
 
     const admin = getSupabaseAdmin();
-    const token = extractAuthToken(request);
-
-    let userId: string | null = null;
-    if (token) {
-      const { data: userData } = await admin.auth.getUser(token);
-      if (userData?.user) {
-        userId = userData.user.id;
-      }
-    }
-
-    let query = admin
+    const { data: devices, error } = await admin
       .from('devices')
       .select(`
         id,
@@ -80,13 +53,8 @@ export async function GET(request: Request) {
         last_temperature_c,
         last_seen_at,
         is_paired
-      `);
-
-    if (userId) {
-      query = query.eq('user_id', userId);
-    }
-
-    const { data: devices, error } = await query;
+      `)
+      .eq('user_id', authResult.user.id);
 
     if (error) {
       return NextResponse.json(
@@ -150,6 +118,11 @@ export async function GET(request: Request) {
  */
 export async function POST(request: Request) {
   try {
+    const authResult = await requireServerAuth(request);
+    if (authResult.response) {
+      return authResult.response;
+    }
+
     const body = await request.json().catch(() => ({}));
 
     const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
@@ -175,15 +148,7 @@ export async function POST(request: Request) {
 
     if (hasSupabase) {
       const admin = getSupabaseAdmin();
-      const token = extractAuthToken(request);
-
-      let userId = '00000000-0000-0000-0000-000000000000';
-      if (token) {
-        const { data: userData } = await admin.auth.getUser(token);
-        if (userData?.user) {
-          userId = userData.user.id;
-        }
-      }
+      const userId = authResult.user.id;
 
       // Insert device with SHA-256 hash
       const { data: inserted, error } = await admin

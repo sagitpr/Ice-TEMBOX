@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getMailTransporter, buildOtpVerificationEmail } from '../../../../modules/email/email.service';
 import { createAndSaveOtp, deleteOtp } from '../../../../modules/auth/otp.service';
 import { verifyRecaptchaToken } from '../../../../modules/security/recaptcha.service';
+import { checkLoginRateLimit, recordFailedLogin } from '../../../../modules/auth/rateLimiter';
 
 // Memastikan route berjalan di Node.js Serverless Runtime penuh (bukan Edge Runtime)
 export const runtime = 'nodejs';
@@ -35,6 +36,17 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    const clientIp = (request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip') || '127.0.0.1').split(',')[0].trim();
+    const rateKey = `send_otp:${clientIp}:${cleanEmail}`;
+    const rateStatus = checkLoginRateLimit(rateKey);
+    if (!rateStatus.allowed) {
+      return NextResponse.json(
+        { success: false, status: 'rate_limited', error: 'Terlalu banyak permintaan OTP. Silakan tunggu beberapa menit.' },
+        { status: 429, headers: { 'Retry-After': String(rateStatus.retryAfterSec || 900) } }
+      );
+    }
+    recordFailedLogin(rateKey);
 
     // 1. Validasi keberadaan konfigurasi SMTP di server sebelum proses pengiriman
     const smtpHost = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';

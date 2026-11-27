@@ -22,7 +22,6 @@ export async function GET() {
           status: 'degraded',
           connected: false,
           service: 'Supabase',
-          message: error.message,
           latencyMs,
           timestamp: new Date().toISOString(),
         },
@@ -39,14 +38,13 @@ export async function GET() {
     });
   } catch (error: unknown) {
     console.error('[Supabase Health Check Error]:', error);
-    const message = error instanceof Error ? error.message : 'Koneksi ke Supabase gagal.';
 
     return NextResponse.json(
       {
         status: 'unhealthy',
         connected: false,
         service: 'Supabase',
-        error: message,
+        error: 'Koneksi ke layanan database gagal.',
         timestamp: new Date().toISOString(),
       },
       { status: 500 }

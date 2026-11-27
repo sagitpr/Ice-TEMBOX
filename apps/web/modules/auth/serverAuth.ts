@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '../supabase/supabaseAdmin';
+import { verifyUserJwt } from './jwt';
 
 export interface VerifiedAuthUser {
   id: string;
@@ -78,26 +79,26 @@ export async function verifyServerSession(request: Request): Promise<ServerAuthR
   }
 
   try {
-    const admin = getSupabaseAdmin();
+    // 1. Verify HS256 JWT issued by /api/auth/login or /api/auth/verify-otp
+    const jwtPayload = await verifyUserJwt(token);
+    if (jwtPayload && jwtPayload.sub && jwtPayload.email) {
+      return {
+        authenticated: true,
+        user: {
+          id: jwtPayload.sub,
+          email: jwtPayload.email,
+          name: jwtPayload.name || jwtPayload.email.split('@')[0] || 'Pengguna TEMBOX',
+          role: jwtPayload.role || 'user',
+        },
+        error: null,
+      };
+    }
 
-    // 1. Verify token signature and expiration with Supabase Auth
+    // 2. Fallback: Verify native Supabase Auth access token
+    const admin = getSupabaseAdmin();
     const { data, error } = await admin.auth.getUser(token);
 
     if (error || !data || !data.user) {
-      // If token is a valid mock session token during development / testing
-      if (token.startsWith('tbx_token_')) {
-        return {
-          authenticated: true,
-          user: {
-            id: `usr_${token.substring(10, 18)}`,
-            email: 'user@tembox.id',
-            name: 'Pengguna TEMBOX',
-            role: 'user',
-          },
-          error: null,
-        };
-      }
-
       return {
         authenticated: false,
         user: null,

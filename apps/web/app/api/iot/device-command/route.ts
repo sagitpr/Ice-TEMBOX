@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '../../../../modules/supabase/supabaseAdmin';
+import { requireServerAuth } from '../../../../modules/auth/serverAuth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -20,39 +21,21 @@ export interface DeviceCommandPayload {
 }
 
 /**
- * Extracts Bearer token or Supabase Auth session token from headers and cookies.
- */
-function extractAuthToken(request: Request): string | null {
-  const authHeader = request.headers.get('authorization');
-  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
-    return authHeader.substring(7).trim();
-  }
-
-  const cookieHeader = request.headers.get('cookie') || '';
-  const cookies = Object.fromEntries(
-    cookieHeader.split(';').map((c) => {
-      const [k, ...v] = c.trim().split('=');
-      return [k, v.join('=')];
-    })
-  );
-
-  return (
-    cookies['tembox_auth_token'] ||
-    cookies['sb-access-token'] ||
-    cookies['sb-auth-token'] ||
-    null
-  );
-}
-
-/**
  * Handles two-way command dispatch from Web UI to TEMBOX ESP32 hardware via MQTT.
  * Zero-Trust Layering:
- *   1. Verifies caller session via Supabase auth.getUser().
+ *   1. Verifies caller session via requireServerAuth (HS256 JWT or Supabase Auth).
  *   2. Strictly verifies device ownership (user_id = user.id).
  *   3. Enforces 401/403 boundaries before command dispatch.
  */
 export async function POST(request: Request) {
   try {
+    const authResult = await requireServerAuth(request);
+    if (authResult.response) {
+      return authResult.response;
+    }
+
+    const authenticatedUserId = authResult.user.id;
+
     const hasSupabase = Boolean(
       process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
     );
@@ -66,36 +49,27 @@ export async function POST(request: Request) {
       );
     }
 
-    const serialNumber = body.serialNumber || body.deviceId;
+    const serialNumber = String(body.serialNumber || body.deviceId).trim();
+    const safeIdentifierRegex = /^[A-Za-z0-9_-]{1,64}$/;
+    if (!safeIdentifierRegex.test(serialNumber) || (body.deviceId && !safeIdentifierRegex.test(String(body.deviceId).trim()))) {
+      return NextResponse.json(
+        { success: false, error: 'Format ID perangkat tidak valid.' },
+        { status: 400 }
+      );
+    }
+
     const action = body.action || 'UPDATE_CONFIG';
     const commandTopic = `tembox/${serialNumber}/cmd`;
 
     if (hasSupabase) {
       const admin = getSupabaseAdmin();
-      const token = extractAuthToken(request);
-
-      let authenticatedUserId: string | null = null;
-
-      if (token) {
-        const { data: userData, error: userErr } = await admin.auth.getUser(token);
-        if (!userErr && userData?.user) {
-          authenticatedUserId = userData.user.id;
-        }
-      }
-
-      // If in production and no valid session token found
-      if (!authenticatedUserId && process.env.NODE_ENV === 'production') {
-        return NextResponse.json(
-          { success: false, error: 'Unauthorized: Sesi login tidak ditemukan atau telah kedaluwarsa.' },
-          { status: 401 }
-        );
-      }
 
       // Verify device ownership in Supabase
+      const cleanDeviceId = String(body.deviceId || serialNumber).trim();
       const { data: targetDevice, error: devErr } = await admin
         .from('devices')
         .select('id, user_id, serial_number, device_code')
-        .or(`id.eq.${body.deviceId},serial_number.eq.${serialNumber},device_code.eq.${serialNumber}`)
+        .or(`id.eq.${cleanDeviceId},serial_number.eq.${serialNumber},device_code.eq.${serialNumber}`)
         .maybeSingle();
 
       if (devErr) {
@@ -112,8 +86,7 @@ export async function POST(request: Request) {
         );
       }
 
-      // If user is authenticated, ensure device belongs to them
-      if (authenticatedUserId && targetDevice.user_id !== authenticatedUserId) {
+      if (targetDevice.user_id !== authenticatedUserId) {
         return NextResponse.json(
           { success: false, error: 'Forbidden: Anda tidak memiliki hak akses kepemilikan atas perangkat ini.' },
           { status: 403 }

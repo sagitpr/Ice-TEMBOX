@@ -27,19 +27,28 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Missing order_id' }, { status: 400 });
     }
 
-    // 1. Signature Verification (SHA512(order_id + status_code + gross_amount + ServerKey))
+    // 1. Strict Signature Verification (SHA512(order_id + status_code + gross_amount + ServerKey))
     const serverKey = process.env.MIDTRANS_SERVER_KEY?.trim();
-    if (serverKey && signature_key) {
-      const payloadToHash = `${order_id}${status_code}${gross_amount}${serverKey}`;
-      const expectedSignature = crypto
-        .createHash('sha512')
-        .update(payloadToHash)
-        .digest('hex');
+    if (!serverKey) {
+      console.error('[Midtrans Webhook] MIDTRANS_SERVER_KEY is not configured.');
+      return NextResponse.json({ error: 'Payment gateway not configured' }, { status: 500 });
+    }
 
-      if (expectedSignature !== signature_key) {
-        console.warn(`[Midtrans Webhook] Signature mismatch for order ${order_id}.`);
-        return NextResponse.json({ error: 'Invalid signature' }, { status: 403 });
-      }
+    if (typeof signature_key !== 'string' || !signature_key.trim()) {
+      return NextResponse.json({ error: 'Missing signature_key' }, { status: 403 });
+    }
+
+    const payloadToHash = `${order_id}${status_code}${gross_amount}${serverKey}`;
+    const expectedSignature = crypto
+      .createHash('sha512')
+      .update(payloadToHash)
+      .digest('hex');
+
+    const sigBuf = Buffer.from(signature_key.trim().toLowerCase(), 'utf8');
+    const expBuf = Buffer.from(expectedSignature.toLowerCase(), 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      console.warn(`[Midtrans Webhook] Signature mismatch for order ${order_id}.`);
+      return NextResponse.json({ error: 'Invalid signature' }, { status: 403 });
     }
 
     console.log(`[Midtrans Webhook] Received notification for ${order_id}:`, {

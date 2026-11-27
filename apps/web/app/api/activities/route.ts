@@ -1,19 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '../../../modules/supabase/supabaseAdmin';
+import { requireServerAuth } from '../../../modules/auth/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
+    const authResult = await requireServerAuth(req);
+    if (authResult.response) {
+      return authResult.response;
+    }
+
+    const userId = authResult.user.id;
     const supabase = getSupabaseAdmin();
     const { searchParams } = new URL(req.url);
     const category = searchParams.get('category');
     const deviceCode = searchParams.get('deviceCode');
 
-    // 1. Fetch from activity_logs
+    // 1. Fetch activity_logs scoped strictly to the authenticated user
     let actQuery = supabase
       .from('activity_logs')
       .select('*')
+      .eq('user_id', userId)
       .order('created_at', { ascending: false })
       .limit(100);
 
@@ -24,16 +32,17 @@ export async function GET(req: NextRequest) {
       actQuery = actQuery.eq('device_code', deviceCode);
     }
 
-    const { data: actLogs, error: actError } = await actQuery;
+    const { data: actLogs } = await actQuery;
 
-    // 2. Also fetch notifications to unify operational alerts into activity feed
+    // 2. Fetch notifications scoped strictly to the authenticated user
     const { data: notifLogs } = await supabase
       .from('notifications')
       .select('*')
+      .eq('user_id', userId)
       .order('created_at', { ascending: false })
       .limit(50);
 
-    const unifiedActivities: any[] = [];
+    const unifiedActivities: Record<string, unknown>[] = [];
 
     if (Array.isArray(actLogs)) {
       actLogs.forEach((item) => {
@@ -77,16 +86,17 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Sort by created_at descending
-    unifiedActivities.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    unifiedActivities.sort(
+      (a, b) => new Date(String(b.created_at)).getTime() - new Date(String(a.created_at)).getTime()
+    );
 
     return NextResponse.json({
       success: true,
       activities: unifiedActivities,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { success: false, error: error.message || 'Gagal memuat log aktivitas' },
+      { success: false, error: error instanceof Error ? error.message : 'Gagal memuat log aktivitas' },
       { status: 500 }
     );
   }
@@ -94,20 +104,26 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const authResult = await requireServerAuth(req);
+    if (authResult.response) {
+      return authResult.response;
+    }
+
     const supabase = getSupabaseAdmin();
-    const body = await req.json();
+    const body = await req.json().catch(() => ({}));
     const { deviceCode, category, title, description, source, status, metadata } = body;
 
     const { data, error } = await supabase
       .from('activity_logs')
       .insert({
-        device_code: deviceCode || null,
-        category: category || 'Sistem',
-        title: title || 'Aktivitas Tercatat',
-        description: description || null,
-        source: source || 'Pengguna',
-        status: status || 'Berhasil',
-        metadata: metadata || {},
+        user_id: authResult.user.id,
+        device_code: typeof deviceCode === 'string' ? deviceCode : null,
+        category: typeof category === 'string' ? category : 'Sistem',
+        title: typeof title === 'string' ? title : 'Aktivitas Tercatat',
+        description: typeof description === 'string' ? description : null,
+        source: typeof source === 'string' ? source : 'Pengguna',
+        status: typeof status === 'string' ? status : 'Berhasil',
+        metadata: metadata && typeof metadata === 'object' ? metadata : {},
       })
       .select()
       .single();
@@ -117,9 +133,9 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({ success: true, activity: data });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { success: false, error: error.message || 'Gagal mencatat aktivitas' },
+      { success: false, error: error instanceof Error ? error.message : 'Gagal mencatat aktivitas' },
       { status: 500 }
     );
   }

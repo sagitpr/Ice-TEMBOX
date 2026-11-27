@@ -16,20 +16,28 @@ export async function POST(request: Request) {
     const secretKey = process.env.DOKU_SECRET_KEY || '';
     const requestTarget = '/api/payment/doku/notification';
 
-    if (secretKey && signature) {
-      const isValid = verifyDokuNotificationSignature({
-        clientId,
-        requestId,
-        timestamp,
-        requestTarget,
-        bodyString: rawBody,
-        signatureHeader: signature,
-        secretKey,
-      });
+    if (!secretKey) {
+      console.error('[DOKU Webhook] DOKU_SECRET_KEY is not configured.');
+      return NextResponse.json({ error: 'Payment gateway not configured' }, { status: 500 });
+    }
 
-      if (!isValid) {
-        console.warn('DOKU notification signature mismatch.');
-      }
+    if (!signature || !clientId || !requestId || !timestamp) {
+      return NextResponse.json({ error: 'Unauthorized: Missing DOKU signature headers' }, { status: 401 });
+    }
+
+    const isValid = verifyDokuNotificationSignature({
+      clientId,
+      requestId,
+      timestamp,
+      requestTarget,
+      bodyString: rawBody,
+      signatureHeader: signature,
+      secretKey,
+    });
+
+    if (!isValid) {
+      console.warn('[DOKU Webhook] Signature mismatch rejected.');
+      return NextResponse.json({ error: 'Unauthorized: Invalid signature' }, { status: 401 });
     }
 
     let parsedBody: Record<string, any> = {};

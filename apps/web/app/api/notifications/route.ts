@@ -1,69 +1,35 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '../../../modules/supabase/supabaseAdmin';
+import { requireServerAuth } from '../../../modules/auth/serverAuth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-function extractAuthToken(request: Request): string | null {
-  const authHeader = request.headers.get('authorization');
-  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
-    return authHeader.substring(7).trim();
-  }
-
-  const cookieHeader = request.headers.get('cookie') || '';
-  const cookies = Object.fromEntries(
-    cookieHeader.split(';').map((c) => {
-      const [k, ...v] = c.trim().split('=');
-      return [k, v.join('=')];
-    })
-  );
-
-  return (
-    cookies['tembox_auth_token'] ||
-    cookies['sb-access-token'] ||
-    cookies['sb-auth-token'] ||
-    null
-  );
-}
-
 /**
  * GET /api/notifications
- * Lists cold-chain notifications for authenticated user.
+ * Lists cold-chain notifications strictly for the authenticated user.
  */
 export async function GET(request: Request) {
   try {
+    const authResult = await requireServerAuth(request);
+    if (authResult.response) {
+      return authResult.response;
+    }
+
     const hasSupabase = Boolean(
       process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
     );
 
     if (!hasSupabase) {
-      return NextResponse.json({
-        success: true,
-        notifications: [],
-      });
+      return NextResponse.json({ success: true, notifications: [] });
     }
 
     const admin = getSupabaseAdmin();
-    const token = extractAuthToken(request);
-
-    let userId: string | null = null;
-    if (token) {
-      const { data: userData } = await admin.auth.getUser(token);
-      if (userData?.user) {
-        userId = userData.user.id;
-      }
-    }
-
-    let query = admin
+    const { data, error } = await admin
       .from('notifications')
       .select('*')
+      .eq('user_id', authResult.user.id)
       .order('created_at', { ascending: false });
-
-    if (userId) {
-      query = query.eq('user_id', userId);
-    }
-
-    const { data, error } = await query;
 
     if (error) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
@@ -80,10 +46,15 @@ export async function GET(request: Request) {
 
 /**
  * PATCH /api/notifications
- * Marks all or specific notifications as read.
+ * Marks notifications belonging to the authenticated user as read.
  */
 export async function PATCH(request: Request) {
   try {
+    const authResult = await requireServerAuth(request);
+    if (authResult.response) {
+      return authResult.response;
+    }
+
     const hasSupabase = Boolean(
       process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
     );
@@ -93,25 +64,16 @@ export async function PATCH(request: Request) {
     }
 
     const admin = getSupabaseAdmin();
-    const token = extractAuthToken(request);
-
-    let userId: string | null = null;
-    if (token) {
-      const { data: userData } = await admin.auth.getUser(token);
-      if (userData?.user) {
-        userId = userData.user.id;
-      }
-    }
-
     const body = await request.json().catch(() => ({}));
     const { id } = body;
 
-    let query = admin.from('notifications').update({ is_read: true });
+    let query = admin
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('user_id', authResult.user.id);
 
-    if (id) {
+    if (id && typeof id === 'string') {
       query = query.eq('id', id);
-    } else if (userId) {
-      query = query.eq('user_id', userId).eq('is_read', false);
     } else {
       query = query.eq('is_read', false);
     }
@@ -129,10 +91,15 @@ export async function PATCH(request: Request) {
 
 /**
  * DELETE /api/notifications
- * Clears read notifications.
+ * Clears read notifications strictly for the authenticated user.
  */
 export async function DELETE(request: Request) {
   try {
+    const authResult = await requireServerAuth(request);
+    if (authResult.response) {
+      return authResult.response;
+    }
+
     const hasSupabase = Boolean(
       process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
     );
@@ -142,23 +109,12 @@ export async function DELETE(request: Request) {
     }
 
     const admin = getSupabaseAdmin();
-    const token = extractAuthToken(request);
+    const { error } = await admin
+      .from('notifications')
+      .delete()
+      .eq('user_id', authResult.user.id)
+      .eq('is_read', true);
 
-    let userId: string | null = null;
-    if (token) {
-      const { data: userData } = await admin.auth.getUser(token);
-      if (userData?.user) {
-        userId = userData.user.id;
-      }
-    }
-
-    let query = admin.from('notifications').delete().eq('is_read', true);
-
-    if (userId) {
-      query = query.eq('user_id', userId);
-    }
-
-    const { error } = await query;
     if (error) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }

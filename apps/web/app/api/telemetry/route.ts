@@ -1,12 +1,16 @@
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { getSupabaseAdmin } from '../../../modules/supabase/supabaseAdmin';
+import { requireServerAuth, verifyServerSession } from '../../../modules/auth/serverAuth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 function deriveHmacSecret(deviceId: string): string {
-  const masterKey = process.env.IOT_HMAC_MASTER_KEY || 'tembox-master-secret-key-2026';
+  const masterKey = process.env.IOT_HMAC_MASTER_KEY || process.env.JWT_SECRET;
+  if (!masterKey) {
+    throw new Error('FATAL: IOT_HMAC_MASTER_KEY atau JWT_SECRET belum dikonfigurasi.');
+  }
   return crypto.createHmac('sha256', masterKey).update(deviceId.trim().toUpperCase()).digest('hex');
 }
 
@@ -27,16 +31,27 @@ export async function POST(request: Request) {
       ? body.device_code.trim()
       : typeof body.device_id === 'string' && body.device_id.trim()
         ? body.device_id.trim()
-        : 'ESP32-TEMBOX-01';
+        : '';
 
-    // 1. Signature & RTC Timestamp Validation
+    if (!deviceCode) {
+      return NextResponse.json(
+        { success: false, error: 'device_code atau device_id wajib disertakan.' },
+        { status: 400 }
+      );
+    }
+
+    // 1. Zero-Trust Authentication: Require either valid HMAC signature, valid webhook secret, or authenticated device owner session
     const signatureHeader = request.headers.get('x-tembox-signature') || (body.signature as string | undefined);
+    const webhookSecretEnv = process.env.MQTT_WEBHOOK_SECRET?.trim();
+    const incomingWebhookSecret = request.headers.get('x-webhook-secret') || '';
     const rtcTimestampHeader = request.headers.get('x-tembox-timestamp') || (body.device_timestamp as string | undefined);
+
+    let isAuthorizedDevice = false;
+    let authenticatedOwnerId: string | null = null;
 
     if (signatureHeader) {
       const secret = deriveHmacSecret(deviceCode);
       const computedSig = crypto.createHmac('sha256', secret).update(rawBodyText).digest('hex');
-      // Timing-safe compare
       const sigBuf = Buffer.from(signatureHeader, 'hex');
       const compBuf = Buffer.from(computedSig, 'hex');
       if (sigBuf.length !== compBuf.length || !crypto.timingSafeEqual(sigBuf, compBuf)) {
@@ -45,6 +60,21 @@ export async function POST(request: Request) {
           { status: 401 }
         );
       }
+      isAuthorizedDevice = true;
+    } else if (webhookSecretEnv && incomingWebhookSecret && incomingWebhookSecret === webhookSecretEnv) {
+      isAuthorizedDevice = true;
+    } else {
+      const session = await verifyServerSession(request);
+      if (session.authenticated && session.user) {
+        authenticatedOwnerId = session.user.id;
+      }
+    }
+
+    if (!isAuthorizedDevice && !authenticatedOwnerId) {
+      return NextResponse.json(
+        { success: false, error: 'Unauthorized: Diperlukan signature HMAC-SHA256 perangkat atau sesi login yang sah.' },
+        { status: 401 }
+      );
     }
 
     // Check RTC timestamp if provided
@@ -98,9 +128,9 @@ export async function POST(request: Request) {
         const admin = getSupabaseAdmin();
 
         // 1. Look up device by code
-        let { data: device, error: devErr } = await admin
+        const { data: device, error: devErr } = await admin
           .from('devices')
-          .select('id, device_code, status, is_paired')
+          .select('id, user_id, device_code, status, is_paired')
           .eq('device_code', deviceCode)
           .maybeSingle();
 
@@ -108,34 +138,18 @@ export async function POST(request: Request) {
           console.warn('[Telemetry API] Error looking up device:', devErr.message);
         }
 
-        // Auto-provision device if not found
         if (!device) {
-          const { data: firstProfile } = await admin
-            .from('profiles')
-            .select('id')
-            .limit(1)
-            .maybeSingle();
+          return NextResponse.json(
+            { success: false, error: `Perangkat ${deviceCode} belum terdaftar. Silakan lakukan pairing terlebih dahulu.` },
+            { status: 404 }
+          );
+        }
 
-          if (firstProfile) {
-            const { data: createdDevice } = await admin
-              .from('devices')
-              .insert({
-                user_id: firstProfile.id,
-                device_code: deviceCode,
-                device_name: deviceCode,
-                status: 'online',
-                connection_status: 'online',
-                last_temperature_c: temperatureC,
-                last_seen_at: new Date().toISOString(),
-                is_paired: true,
-              })
-              .select('id, device_code, status, is_paired')
-              .maybeSingle();
-
-            if (createdDevice) {
-              device = createdDevice;
-            }
-          }
+        if (authenticatedOwnerId && device.user_id !== authenticatedOwnerId) {
+          return NextResponse.json(
+            { success: false, error: 'Forbidden: Anda tidak memiliki akses ke perangkat ini.' },
+            { status: 403 }
+          );
         }
 
         if (device) {
@@ -231,9 +245,14 @@ export async function POST(request: Request) {
 
 export async function GET(request: Request) {
   try {
+    const authResult = await requireServerAuth(request);
+    if (authResult.response) {
+      return authResult.response;
+    }
+
     const { searchParams } = new URL(request.url);
     const limit = Math.min(100, Math.max(5, Number(searchParams.get('limit') || 30)));
-    const deviceCode = searchParams.get('device_code') || 'ESP32-TEMBOX-01';
+    const deviceCode = searchParams.get('device_code') || '';
 
     const hasSupabase = Boolean(
       process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -242,11 +261,18 @@ export async function GET(request: Request) {
     if (hasSupabase) {
       try {
         const admin = getSupabaseAdmin();
-        const { data: device } = await admin
+        let devQuery = admin
           .from('devices')
-          .select('id')
-          .eq('device_code', deviceCode)
-          .maybeSingle();
+          .select('id, user_id')
+          .eq('user_id', authResult.user.id);
+
+        if (deviceCode) {
+          devQuery = devQuery.eq('device_code', deviceCode);
+        } else {
+          devQuery = devQuery.limit(1);
+        }
+
+        const { data: device } = await devQuery.maybeSingle();
 
         if (device) {
           const { data: logs } = await admin

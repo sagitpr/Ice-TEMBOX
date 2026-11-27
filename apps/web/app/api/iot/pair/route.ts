@@ -1,47 +1,38 @@
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { getSupabaseAdmin } from '../../../../modules/supabase/supabaseAdmin';
+import { requireServerAuth } from '../../../../modules/auth/serverAuth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+const SAFE_DEVICE_ID_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
 
 function hashSha256(text: string): string {
   return crypto.createHash('sha256').update(text.trim()).digest('hex');
 }
 
 function deriveHmacSecret(deviceId: string): string {
-  const masterKey = process.env.IOT_HMAC_MASTER_KEY || 'tembox-master-secret-key-2026';
-  return crypto.createHmac('sha256', masterKey).update(deviceId.trim().toUpperCase()).digest('hex');
-}
-
-function extractAuthToken(request: Request): string | null {
-  const authHeader = request.headers.get('authorization');
-  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
-    return authHeader.substring(7).trim();
+  const masterKey = process.env.IOT_HMAC_MASTER_KEY || process.env.JWT_SECRET;
+  if (!masterKey) {
+    throw new Error('FATAL: IOT_HMAC_MASTER_KEY atau JWT_SECRET belum dikonfigurasi.');
   }
-
-  const cookieHeader = request.headers.get('cookie') || '';
-  const cookies = Object.fromEntries(
-    cookieHeader.split(';').map((c) => {
-      const [k, ...v] = c.trim().split('=');
-      return [k, v.join('=')];
-    })
-  );
-
-  return (
-    cookies['tembox_auth_token'] ||
-    cookies['sb-access-token'] ||
-    cookies['sb-auth-token'] ||
-    null
-  );
+  return crypto.createHmac('sha256', masterKey).update(deviceId.trim().toUpperCase()).digest('hex');
 }
 
 /**
  * POST /api/iot/pair
  * Handles LCD 1602 ID + 6-digit PIN pairing, PIN rotation, and unpairing.
+ * Strictly requires authenticated session and enforces device ownership.
  */
 export async function POST(request: Request) {
   try {
+    const authResult = await requireServerAuth(request);
+    if (authResult.response) {
+      return authResult.response;
+    }
+
+    const userId = authResult.user.id;
     const body = await request.json().catch(() => ({}));
     const action = body.action || 'pair';
 
@@ -49,45 +40,50 @@ export async function POST(request: Request) {
       process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
     );
 
-    const token = extractAuthToken(request);
-    let userId: string = '00000000-0000-0000-0000-000000000000';
-
-    if (hasSupabase && token) {
-      try {
-        const admin = getSupabaseAdmin();
-        const { data: userData } = await admin.auth.getUser(token);
-        if (userData?.user) {
-          userId = userData.user.id;
-        }
-      } catch (err) {
-        console.warn('[Pair API] User session check:', err);
-      }
-    }
-
     // 1. Rotate PIN
     if (action === 'rotate_pin') {
       const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim().toUpperCase() : '';
-      if (!deviceId) {
+      if (!deviceId || !SAFE_DEVICE_ID_REGEX.test(deviceId)) {
         return NextResponse.json(
-          { success: false, error: 'Device ID wajib disertakan untuk rotasi PIN.' },
+          { success: false, error: 'Device ID valid wajib disertakan untuk rotasi PIN.' },
           { status: 400 }
         );
       }
 
-      // Generate 6-digit numeric PIN
-      const newPin = Math.floor(100000 + Math.random() * 900000).toString();
+      // Generate 6-digit numeric PIN using CSPRNG
+      const newPin = crypto.randomInt(100000, 1000000).toString();
       const pinHash = hashSha256(newPin);
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString(); // 15 minutes
 
       if (hasSupabase) {
         const admin = getSupabaseAdmin();
+        const { data: targetDev } = await admin
+          .from('devices')
+          .select('id, user_id')
+          .or(`device_code.eq.${deviceId},serial_number.eq.${deviceId}`)
+          .maybeSingle();
+
+        if (!targetDev) {
+          return NextResponse.json(
+            { success: false, error: 'Perangkat tidak ditemukan.' },
+            { status: 404 }
+          );
+        }
+
+        if (targetDev.user_id && targetDev.user_id !== userId) {
+          return NextResponse.json(
+            { success: false, error: 'Forbidden: Anda tidak memiliki akses ke perangkat ini.' },
+            { status: 403 }
+          );
+        }
+
         const { error: updateErr } = await admin
           .from('devices')
           .update({
             pairing_pin_hash: pinHash,
             pin_expires_at: expiresAt,
           })
-          .or(`device_code.eq.${deviceId},serial_number.eq.${deviceId}`);
+          .eq('id', targetDev.id);
 
         if (updateErr) {
           return NextResponse.json(
@@ -109,15 +105,35 @@ export async function POST(request: Request) {
     // 2. Unpair
     if (action === 'unpair') {
       const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim().toUpperCase() : '';
-      if (!deviceId) {
+      if (!deviceId || !SAFE_DEVICE_ID_REGEX.test(deviceId)) {
         return NextResponse.json(
-          { success: false, error: 'Device ID wajib disertakan.' },
+          { success: false, error: 'Device ID valid wajib disertakan.' },
           { status: 400 }
         );
       }
 
       if (hasSupabase) {
         const admin = getSupabaseAdmin();
+        const { data: targetDev } = await admin
+          .from('devices')
+          .select('id, user_id')
+          .or(`id.eq.${deviceId},device_code.eq.${deviceId},serial_number.eq.${deviceId}`)
+          .maybeSingle();
+
+        if (!targetDev) {
+          return NextResponse.json(
+            { success: false, error: 'Perangkat tidak ditemukan.' },
+            { status: 404 }
+          );
+        }
+
+        if (targetDev.user_id && targetDev.user_id !== userId) {
+          return NextResponse.json(
+            { success: false, error: 'Forbidden: Anda tidak berhak memutuskan perangkat ini.' },
+            { status: 403 }
+          );
+        }
+
         await admin
           .from('devices')
           .update({
@@ -126,7 +142,7 @@ export async function POST(request: Request) {
             status: 'offline',
             connection_status: 'offline',
           })
-          .or(`id.eq.${deviceId},device_code.eq.${deviceId},serial_number.eq.${deviceId}`);
+          .eq('id', targetDev.id);
       }
 
       return NextResponse.json({
@@ -148,9 +164,9 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!cleanDeviceId) {
+    if (!cleanDeviceId || !SAFE_DEVICE_ID_REGEX.test(cleanDeviceId)) {
       return NextResponse.json(
-        { success: false, error: 'Device ID dari layar LCD 1602 wajib diisi (contoh: TBX-9F8A21).' },
+        { success: false, error: 'Device ID valid dari layar LCD 1602 wajib diisi (contoh: TBX-9F8A21).' },
         { status: 400 }
       );
     }
@@ -179,6 +195,13 @@ export async function POST(request: Request) {
         .maybeSingle();
 
       if (existingDevice) {
+        if (existingDevice.is_paired && existingDevice.user_id && existingDevice.user_id !== userId) {
+          return NextResponse.json(
+            { success: false, error: 'Perangkat ini sudah terhubung dengan akun pengguna lain.' },
+            { status: 403 }
+          );
+        }
+
         matchedDeviceId = existingDevice.id;
 
         // If a specific pairing PIN hash was set and hasn't expired, verify it

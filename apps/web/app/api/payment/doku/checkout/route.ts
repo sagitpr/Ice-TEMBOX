@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createDokuCheckoutSession } from '../../../../../modules/payment/doku.service';
 import { requireServerAuth } from '../../../../../modules/auth/serverAuth';
 import { getSupabaseAdmin } from '../../../../../modules/supabase/supabaseAdmin';
+import { MARKET_PRODUCTS } from '../../../../../modules/market/market.data';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -21,7 +22,6 @@ export async function POST(request: Request) {
       product,
       quantity = 1,
       shippingAddress,
-      totalAmount,
     } = body;
 
     // Validate essential inputs
@@ -32,12 +32,26 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!totalAmount || totalAmount <= 0) {
+    // 2. Server-Side Price & Quantity Validation (Prevents Price Tampering)
+    const parsedQuantity = Number(quantity);
+    if (!Number.isInteger(parsedQuantity) || parsedQuantity < 1 || parsedQuantity > 100) {
       return NextResponse.json(
-        { error: 'Total nominal pembayaran tidak valid.' },
+        { error: 'Jumlah unit harus berupa bilangan bulat antara 1 dan 100.' },
         { status: 400 }
       );
     }
+
+    const requestedProductId = typeof product?.id === 'string' ? product.id.trim().toLowerCase() : 'pro';
+    const catalogProduct = MARKET_PRODUCTS.find((p) => p.id.toLowerCase() === requestedProductId);
+    if (!catalogProduct) {
+      return NextResponse.json(
+        { error: 'Produk tidak ditemukan dalam katalog resmi TEMBOX.' },
+        { status: 400 }
+      );
+    }
+
+    const unitPrice = catalogProduct.price;
+    const totalAmount = unitPrice * parsedQuantity;
 
     // Generate strict invoice number
     const timestamp = Date.now();
@@ -49,15 +63,14 @@ export async function POST(request: Request) {
         ? shippingAddress.email
         : 'pelanggan@ice-tembox.id');
 
-    const productName = product?.name || 'TEMBOX IoT Cold-Chain Unit';
-    const unitPrice = product?.price || totalAmount;
+    const productName = catalogProduct.name;
     const items = [
       {
-        id: product?.id || 'pro',
+        id: catalogProduct.id,
         name: productName,
-        quantity: Number(quantity) || 1,
-        price: Number(unitPrice),
-        variant: product?.name || 'Pro',
+        quantity: parsedQuantity,
+        price: unitPrice,
+        variant: catalogProduct.name,
       },
     ];
 
