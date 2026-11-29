@@ -8,7 +8,7 @@ export async function verifyRecaptchaToken(
     };
   }
 
-  const secret = process.env.RECAPTCHA_SECRET_KEY;
+  const secret = process.env.RECAPTCHA_SECRET_KEY?.trim();
   if (!secret) {
     console.error('[reCAPTCHA] RECAPTCHA_SECRET_KEY belum didefinisikan di environment.');
     return {
@@ -20,7 +20,7 @@ export async function verifyRecaptchaToken(
   try {
     const params = new URLSearchParams({
       secret,
-      response: token,
+      response: token.trim(),
     });
 
     const res = await fetch('https://www.google.com/recaptcha/api/siteverify', {
@@ -35,10 +35,11 @@ export async function verifyRecaptchaToken(
       return { success: true };
     }
 
-    console.warn('[reCAPTCHA verification failed]:', data['error-codes']);
+    const errorCodes = Array.isArray(data['error-codes']) ? data['error-codes'].join(', ') : 'unknown';
+    console.warn('[reCAPTCHA verification failed]:', errorCodes);
     return {
       success: false,
-      error: 'Verifikasi reCAPTCHA tidak valid. Silakan centang kembali.',
+      error: `Verifikasi reCAPTCHA tidak valid (${errorCodes}). Silakan centang kembali.`,
     };
   } catch (err) {
     console.error('[reCAPTCHA network error]:', err);

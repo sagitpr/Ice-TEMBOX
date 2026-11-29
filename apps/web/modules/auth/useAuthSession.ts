@@ -113,11 +113,55 @@ export function useAuthSession() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Initial session hydration
+  // Initial session hydration: strictly verify against server HTTP-Only JWT cookie
   useEffect(() => {
-    const existing = getStoredAuthSession();
-    setUser(existing);
-    setIsLoading(false);
+    let active = true;
+
+    const verifySession = async () => {
+      try {
+        const res = await fetch('/api/auth/session', {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        const data = await res.json().catch(() => ({ authenticated: false, user: null }));
+
+        if (!active) return;
+
+        if (data?.authenticated && data?.user?.email) {
+          const verifiedUser: AuthUser = {
+            id: data.user.id,
+            userId: data.user.id,
+            name: data.user.name || data.user.email.split('@')[0] || 'Pengguna TEMBOX',
+            email: data.user.email,
+          };
+          setUser(verifiedUser);
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(verifiedUser));
+          } catch {
+            // Ignore storage errors
+          }
+        } else {
+          // Server cookie is missing/expired: clear any stale localStorage ghost session
+          clearUserSessionCache();
+          setUser(null);
+        }
+      } catch {
+        if (active) {
+          setUser(null);
+        }
+      } finally {
+        if (active) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    verifySession();
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Real-time synchronization across components and browser tabs
