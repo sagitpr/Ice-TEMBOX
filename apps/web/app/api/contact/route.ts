@@ -3,24 +3,25 @@ import {
   sendContactMessageEmail,
   sendContactAutoReplyEmail,
 } from '../../../modules/email/email.service';
-import { verifyRecaptchaToken } from '../../../modules/security/recaptcha.service';
+import { checkLoginRateLimit, recordFailedLogin } from '../../../modules/auth/rateLimiter';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json().catch(() => ({}));
-
-    // 0. Anti-bot validation via Google reCAPTCHA v3 (safe bypass if RECAPTCHA_SECRET_KEY unset)
-    const recaptchaToken = body.recaptchaToken;
-    const recaptchaCheck = await verifyRecaptchaToken(recaptchaToken, 'contact_form');
-    if (!recaptchaCheck.success) {
+    const clientIp = (request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip') || '127.0.0.1').split(',')[0].trim();
+    const rateKey = `contact:${clientIp}`;
+    const rateStatus = checkLoginRateLimit(rateKey);
+    if (!rateStatus.allowed) {
       return NextResponse.json(
-        { success: false, error: recaptchaCheck.error || 'Verifikasi keamanan reCAPTCHA gagal.' },
-        { status: 403 }
+        { success: false, error: 'Terlalu banyak pesan dikirim. Silakan tunggu beberapa menit sebelum mengirim ulang.' },
+        { status: 429, headers: { 'Retry-After': String(rateStatus.retryAfterSec || 900) } }
       );
     }
+
+    const body = await request.json().catch(() => ({}));
+    recordFailedLogin(rateKey);
 
     // Support flexible property names from frontend
     const userName = (body.fullName || body.name || '').trim();

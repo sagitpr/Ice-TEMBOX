@@ -149,7 +149,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
               ref={recaptchaRef}
               sitekey={siteKey}
               onChange={(token) => setLoginRecaptchaToken(token || '')}
-              onExpired={() => setLoginRecaptchaToken('')}
+              onExpired={() => {
+                setLoginRecaptchaToken('');
+                recaptchaRef.current?.reset();
+              }}
             />
           </div>
 

@@ -131,7 +131,10 @@ export function useAuthLogic() {
   // ----------------------------------------------------
   // REGISTER SUBMIT (Form Step -> Send 6-digit OTP)
   // ----------------------------------------------------
-  const handleRegisterSubmitForm = async (e: React.FormEvent) => {
+  const handleRegisterSubmitForm = async (
+    e: React.FormEvent,
+    onResetRecaptcha?: () => void
+  ) => {
     e.preventDefault();
     setRegisterErrorMsg('');
 
@@ -180,6 +183,8 @@ export function useAuthLogic() {
 
       if (!res.ok) {
         setRegisterErrorMsg(data.error || 'Pendaftaran akun gagal.');
+        setRegisterRecaptchaToken('');
+        onResetRecaptcha?.();
         setRegisterLoading(false);
         return;
       }
@@ -188,6 +193,8 @@ export function useAuthLogic() {
     } catch (err: unknown) {
       console.error('[Register Submission Error]:', err);
       setRegisterErrorMsg('Terjadi kesalahan jaringan saat mengirim kode OTP.');
+      setRegisterRecaptchaToken('');
+      onResetRecaptcha?.();
     } finally {
       setRegisterLoading(false);
     }

@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useRef } from 'react';
 import Link from 'next/link';
 import ReCAPTCHA from 'react-google-recaptcha';
 import { User, Mail, Lock, ArrowLeft, CheckCircle } from './Icons';
@@ -48,8 +48,12 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     handleResendOtp,
   } = useAuthLogic();
 
+  const recaptchaRef = useRef<ReCAPTCHA>(null);
+
   const onRegisterFormSubmit = (e: React.FormEvent) => {
-    handleRegisterSubmitForm(e);
+    handleRegisterSubmitForm(e, () => {
+      recaptchaRef.current?.reset();
+    });
   };
 
   const onVerifyOtpSubmit = (e: React.FormEvent) => {
@@ -174,9 +178,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               {/* 5. Google reCAPTCHA v2 Checkbox Widget */}
               <div style={{ margin: '14px 0 16px', display: 'flex', justifyContent: 'center' }}>
                 <ReCAPTCHA
+                  ref={recaptchaRef}
                   sitekey={siteKey}
                   onChange={(token) => setRegisterRecaptchaToken(token || '')}
-                  onExpired={() => setRegisterRecaptchaToken('')}
+                  onExpired={() => {
+                    setRegisterRecaptchaToken('');
+                    recaptchaRef.current?.reset();
+                  }}
                 />
               </div>
 

@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getMailTransporter, buildOtpVerificationEmail } from '../../../../modules/email/email.service';
 import { createAndSaveOtp, deleteOtp } from '../../../../modules/auth/otp.service';
-import { verifyRecaptchaToken } from '../../../../modules/security/recaptcha.service';
 import { checkLoginRateLimit, recordFailedLogin } from '../../../../modules/auth/rateLimiter';
 
 // Memastikan route berjalan di Node.js Serverless Runtime penuh (bukan Edge Runtime)
@@ -15,19 +14,6 @@ export async function POST(request: Request) {
     // Normalisasi alamat email penerima: huruf kecil dan tanpa spasi
     const cleanEmail = rawEmail.toLowerCase().trim();
     const recipientName = typeof body.recipientName === 'string' ? body.recipientName.trim() : '';
-    const recaptchaToken = body.recaptchaToken;
-
-    // 0. Anti-bot validation via Google reCAPTCHA v3 (lewati jika RECAPTCHA_SECRET_KEY tidak disetel)
-    if (process.env.RECAPTCHA_SECRET_KEY?.trim()) {
-      const recaptchaCheck = await verifyRecaptchaToken(recaptchaToken, 'send_otp');
-      if (!recaptchaCheck.success) {
-        const errMsg = recaptchaCheck.error || 'Verifikasi keamanan reCAPTCHA gagal.';
-        return NextResponse.json(
-          { success: false, status: 'recaptcha_failed', error: errMsg, message: errMsg },
-          { status: 403 }
-        );
-      }
-    }
 
     if (!cleanEmail || !cleanEmail.includes('@')) {
       const errMsg = 'Alamat email penerima tidak valid.';
