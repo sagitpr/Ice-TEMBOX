@@ -448,9 +448,9 @@ void connectWiFi() {
   lcd.print("IP: 192.168.4.1");
 
   wm.setCleanConnect(true);
-  wm.setConnectRetries(3);
+  wm.setConnectRetries(1);
   wm.setConfigPortalTimeout(180);
-  wm.setConnectTimeout(15);
+  wm.setConnectTimeout(20);
 
   bool connected = wm.autoConnect("TEMBOX-SETUP");
   isWifiSetupMode = false;

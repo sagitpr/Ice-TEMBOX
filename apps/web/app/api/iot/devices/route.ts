@@ -127,7 +127,9 @@ export async function POST(request: Request) {
 
     const cleanName = typeof body.name === 'string' ? body.name.trim() : '';
     const cleanSerial = typeof body.serialNumber === 'string' ? body.serialNumber.trim() : '';
-    const placement = typeof body.placement === 'string' ? body.placement.trim() : 'Palka Utama';
+    const allowedPlacements = ['Palka Kiri', 'Palka Kanan', 'Palka Utama'];
+    const rawPlacement = typeof body.placement === 'string' ? body.placement.trim() : '';
+    const placement = allowedPlacements.includes(rawPlacement) ? rawPlacement : 'Palka Utama';
 
     if (!cleanName) {
       return NextResponse.json({ success: false, error: 'Nama perangkat wajib diisi.' }, { status: 400 });

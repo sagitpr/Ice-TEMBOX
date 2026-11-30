@@ -247,6 +247,9 @@ export async function POST(request: Request) {
           );
         }
       } else {
+        const allowedPlacements = ['Palka Kiri', 'Palka Kanan', 'Palka Utama'];
+        const normalizedPlacement = allowedPlacements.includes(boxName) ? boxName : 'Palka Utama';
+
         // Pre-insert new device matching LCD 1602 credentials
         const { data: newDev, error: insertErr } = await admin
           .from('devices')
@@ -255,7 +258,7 @@ export async function POST(request: Request) {
             device_code: cleanDeviceId,
             device_name: boxName,
             serial_number: cleanDeviceId,
-            placement: boxName,
+            placement: normalizedPlacement,
             is_paired: true,
             hmac_secret_hash: hmacSecretHash,
             status: 'online',
