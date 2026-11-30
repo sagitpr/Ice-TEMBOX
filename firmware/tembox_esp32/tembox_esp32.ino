@@ -11,6 +11,7 @@
 #include <ThreeWire.h>
 #include <RtcDS1302.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
 #include <mbedtls/md.h>
 
 // ============================================================================
@@ -83,9 +84,11 @@ LiquidCrystal lcd(PIN_LCD_RS, PIN_LCD_E, PIN_LCD_D4, PIN_LCD_D5, PIN_LCD_D6, PIN
 ThreeWire myWire(PIN_RTC_DAT, PIN_RTC_CLK, PIN_RTC_RST);
 RtcDS1302<ThreeWire> rtc(myWire);
 WiFiManager wm;
+Preferences prefs;
 
 String deviceId = "";
 String pairingPin = "";
+bool isPaired = false;
 bool sdAvailable = false;
 bool isWifiSetupMode = false;
 
@@ -97,6 +100,8 @@ unsigned long lastSensorReadMs = 0;
 unsigned long lastLcdSwitchMs  = 0;
 unsigned long lastTelemetryMs  = 0;
 unsigned long lastLedBlinkMs   = 0;
+unsigned long lastPinRotateMs  = 0;
+const unsigned long PIN_ROTATE_INTERVAL_MS = 300000; // 5 menit (300.000 ms)
 unsigned long bootPressStartMs = 0;
 bool bootPressActive = false;
 uint8_t lcdPage = 0;
@@ -146,21 +151,54 @@ void updateRgbIndicator(unsigned long now) {
 }
 
 // ============================================================================
-// GENERASI DEVICE ID & 6-DIGIT PAIRING PIN DETERMINISTIK DARI MAC ADDRESS
+// GENERASI DEVICE ID & PIN DINAMIS (ROTASI 5 MENIT JIKA BELUM TERKONEKSI)
 // ============================================================================
+void generateRandomPairingPin() {
+  uint32_t randomPin = 100000UL + (esp_random() % 900000UL);
+  char pinBuf[8];
+  snprintf(pinBuf, sizeof(pinBuf), "%06lu", static_cast<unsigned long>(randomPin));
+  pairingPin = String(pinBuf);
+  lastPinRotateMs = millis();
+  Serial.println("[TEMBOX] PIN diperbarui: " + pairingPin);
+}
+
+void rotatePairingPinIfNeeded() {
+  if (isPaired) return;
+  if (millis() - lastPinRotateMs >= PIN_ROTATE_INTERVAL_MS) {
+    generateRandomPairingPin();
+  }
+}
+
+void setDevicePaired(bool paired) {
+  if (isPaired == paired) return;
+  isPaired = paired;
+  prefs.begin("tembox", false);
+  prefs.putBool("is_paired", paired);
+  prefs.end();
+  Serial.printf("[TEMBOX] Status pairing disimpan: %s\n", paired ? "TERKONEKSI" : "BELUM PAIRING");
+}
+
 void initDeviceIdentity() {
   uint64_t chipMac = ESP.getEfuseMac();
   uint32_t macLow = static_cast<uint32_t>(chipMac & 0xFFFFFF);
   char idBuf[16];
-  snprintf(idBuf, sizeof(idBuf), "TBX-%06X", macLow);
+  snprintf(idBuf, sizeof(idBuf), "TBX-%06lX", static_cast<unsigned long>(macLow));
   deviceId = String(idBuf);
 
-  uint32_t pinNum = (static_cast<uint32_t>((chipMac >> 16) ^ chipMac) % 900000U) + 100000U;
-  char pinBuf[8];
-  snprintf(pinBuf, sizeof(pinBuf), "%06u", pinNum);
-  pairingPin = String(pinBuf);
+  prefs.begin("tembox", true);
+  isPaired = prefs.getBool("is_paired", false);
+  prefs.end();
 
-  Serial.printf("[TEMBOX] Device ID: %s | Pairing PIN: %s\n", deviceId.c_str(), pairingPin.c_str());
+  if (!isPaired) {
+    generateRandomPairingPin();
+  } else {
+    pairingPin = "PAIRED";
+  }
+
+  Serial.printf("[TEMBOX] Device ID: %s | Status: %s | PIN: %s\n",
+                deviceId.c_str(),
+                isPaired ? "TERKONEKSI" : "MENUNGGU PAIRING",
+                pairingPin.c_str());
 }
 
 // ============================================================================
@@ -301,7 +339,16 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
   http.end();
 
   Serial.printf("[HTTP] POST %s -> %d | %s\n", TELEMETRY_URL, httpCode, resp.c_str());
-  return (httpCode >= 200 && httpCode < 300);
+  if (httpCode >= 200 && httpCode < 300) {
+    JsonDocument respDoc;
+    if (deserializeJson(respDoc, resp) == DeserializationError::Ok) {
+      if (respDoc["is_paired"].is<bool>() && respDoc["is_paired"].as<bool>()) {
+        setDevicePaired(true);
+      }
+    }
+    return true;
+  }
+  return false;
 }
 
 void syncOfflineQueue() {
@@ -363,7 +410,12 @@ void syncOfflineQueue() {
 // WI-FI OTOMATIS + WIFIMANAGER + RESET TOMBOL BOOT 5 DETIK
 // ============================================================================
 void connectWiFi() {
+  // Inisialisasi Wi-Fi & batasi daya pancar agar tegangan USB tidak drop (tanpa menghapus NVS)
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.setTxPower(WIFI_POWER_15dBm);
+  delay(200);
 
   // 1. Jika DEFAULT_WIFI_SSID diisi, coba koneksi langsung selama 8 detik
   if (strlen(DEFAULT_WIFI_SSID) > 0) {
@@ -395,13 +447,16 @@ void connectWiFi() {
   lcd.setCursor(0, 1);
   lcd.print("IP: 192.168.4.1");
 
+  wm.setCleanConnect(true);
+  wm.setConnectRetries(3);
   wm.setConfigPortalTimeout(180);
-  wm.setConnectTimeout(10);
+  wm.setConnectTimeout(15);
 
   bool connected = wm.autoConnect("TEMBOX-SETUP");
   isWifiSetupMode = false;
 
   if (connected) {
+    WiFi.setTxPower(WIFI_POWER_15dBm);
     Serial.printf("[WiFiManager] Terhubung! IP: %s\n", WiFi.localIP().toString().c_str());
   } else {
     Serial.println("[WiFiManager] Timeout 180s. Lanjut mode Offline MicroSD Logging.");
@@ -473,9 +528,10 @@ void renderLcdPage() {
 
     lcd.setCursor(0, 1);
     String netStr = (WiFi.status() == WL_CONNECTED) ? "ONLINE" : "OFFLINE";
-    char line2[17];
-    snprintf(line2, sizeof(line2), "PIN:%s %s", pairingPin.c_str(), netStr.c_str());
-    lcd.print(String(line2).substring(0, 16));
+    String line2 = isPaired
+      ? ("TERHUBUNG " + netStr)
+      : ("PIN:" + pairingPin + " " + netStr);
+    lcd.print(line2.substring(0, 16));
   }
 }
 
@@ -517,7 +573,10 @@ void loop() {
   // 1. Cek tombol BOOT (GPIO 0) ditahan 5 detik untuk reset Wi-Fi
   handleBootResetButton(now);
 
-  // 2. Update indikator LED RGB sesuai status
+  // 2. Rotasi PIN otomatis tiap 5 menit jika belum terkoneksi ke user
+  rotatePairingPinIfNeeded();
+
+  // 3. Update indikator LED RGB sesuai status
   updateRgbIndicator(now);
 
   // 3. Baca sensor suhu DS18B20 tiap 2 detik

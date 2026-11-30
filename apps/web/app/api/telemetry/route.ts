@@ -220,6 +220,7 @@ export async function POST(request: Request) {
       message: 'Data telemetri berhasil diterima dan diverifikasi.',
       status: 'success',
       dbStatus,
+      is_paired: true,
       data: {
         deviceCode,
         temperatureC,
