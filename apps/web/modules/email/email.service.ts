@@ -353,3 +353,65 @@ export async function sendAdminOrderNotificationEmail(
     return false;
   }
 }
+
+export interface SendCriticalThermalAlertParams {
+  toEmail: string;
+  recipientName?: string;
+  deviceName: string;
+  deviceCode: string;
+  temperatureC: number;
+  critThreshold: number;
+}
+
+/**
+ * Dispatches an emergency thermal danger alert email when palka temperature exceeds crit_threshold.
+ */
+export async function sendCriticalThermalAlertEmail(
+  params: SendCriticalThermalAlertParams
+): Promise<{ sent: boolean; channel: string }> {
+  const smtpUser = process.env.SMTP_USER?.trim();
+  const smtpPass = process.env.SMTP_PASS?.replace(/\s+/g, '');
+
+  if (!smtpUser || !smtpPass) {
+    return {
+      sent: false,
+      channel: 'Dashboard Only (Email belum dikonfigurasi)',
+    };
+  }
+
+  try {
+    const transporter = getMailTransporter();
+    const recipient = params.recipientName?.trim() || params.toEmail.split('@')[0] || 'Pemilik Armada';
+
+    await transporter.sendMail({
+      from: `"TEMBOX Alert System" <${smtpUser}>`,
+      to: params.toEmail.trim(),
+      subject: `[BAHAYA] Suhu Palka ${params.deviceName} Melewati Batas Kritis (${params.temperatureC.toFixed(1)}°C)`,
+      text: `Halo ${recipient},\n\nPERINGATAN BAHAYA RANTAI DINGIN!\n\nPerangkat: ${params.deviceName} (${params.deviceCode})\nSuhu Terbaca: ${params.temperatureC.toFixed(1)}°C\nBatas Kritis: ${params.critThreshold.toFixed(1)}°C\n\nSegera periksa kondisi es pada palka ikan Anda. Anda dapat membungkam alarm buzzer melalui halaman Notifikasi di dashboard TEMBOX.\n\nSalam,\nSistem Monitoring TEMBOX`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; background: #071A27; color: #E2E8F0; padding: 24px; border-radius: 12px; border: 1px solid #EF4444;">
+          <h2 style="color: #FCA5A5; margin-top: 0;">Peringatan Bahaya: Suhu Palka Kritis</h2>
+          <p>Halo <strong>${recipient}</strong>,</p>
+          <p>Sistem pemantauan TEMBOX mendeteksi suhu palka telah melewati batas kritis yang ditentukan:</p>
+          <div style="background: #0B2D42; padding: 16px; border-radius: 8px; margin: 16px 0;">
+            <p style="margin: 4px 0;"><strong>Perangkat:</strong> ${params.deviceName} (${params.deviceCode})</p>
+            <p style="margin: 4px 0;"><strong>Suhu Aktual:</strong> <span style="color: #F87171; font-weight: bold;">${params.temperatureC.toFixed(1)}°C</span></p>
+            <p style="margin: 4px 0;"><strong>Batas Kritis:</strong> ${params.critThreshold.toFixed(1)}°C</p>
+          </div>
+          <p style="font-size: 13px; color: #94A3B8;">Segera periksa kondisi es pada palka ikan Anda. Buzzer alarm fisik perangkat telah diaktifkan dan dapat dibungkam melalui menu Notifikasi di dashboard web.</p>
+        </div>
+      `,
+    });
+
+    return {
+      sent: true,
+      channel: 'Terkirim ke Email',
+    };
+  } catch (err) {
+    console.error('[Critical Thermal Email Error]:', err);
+    return {
+      sent: false,
+      channel: 'Dashboard Only (Gagal kirim email)',
+    };
+  }
+}

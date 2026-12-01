@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { getSupabaseAdmin } from '../../../modules/supabase/supabaseAdmin';
 import { requireServerAuth, verifyServerSession } from '../../../modules/auth/serverAuth';
+import { sendCriticalThermalAlertEmail } from '../../../modules/email/email.service';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -34,6 +35,7 @@ async function logActivityIfNotSpam(params: {
     severity: 'warning' | 'critical' | 'info';
     triggerValue?: string;
     actionType?: string;
+    channelSent?: string;
   };
 }) {
   const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
@@ -72,6 +74,7 @@ async function logActivityIfNotSpam(params: {
       category: 'warning',
       trigger_value: params.alsoNotify.triggerValue || null,
       action_type: params.alsoNotify.actionType || 'view_diagnostics',
+      channel_sent: params.alsoNotify.channelSent || 'Dashboard Only',
       is_read: false,
     });
   }
@@ -110,16 +113,25 @@ export async function POST(request: Request) {
     const admin = hasSupabase ? getSupabaseAdmin() : null;
 
     // Look up device first so we can verify PIN/HMAC and log auth errors
-    const { data: device, error: devErr } = admin
-      ? await admin
-          .from('devices')
-          .select('id, user_id, device_code, status, is_paired, pairing_pin_hash, pin_expires_at, hmac_secret_hash, warn_threshold, crit_threshold')
-          .eq('device_code', deviceCode)
-          .maybeSingle()
-      : { data: null, error: null };
+    let device: Record<string, any> | null = null;
+    if (admin) {
+      const { data: devWithMute, error: devErr } = await admin
+        .from('devices')
+        .select('id, user_id, device_code, device_name, status, is_paired, pairing_pin_hash, pin_expires_at, hmac_secret_hash, warn_threshold, crit_threshold, buzzer_enabled, buzzer_muted')
+        .eq('device_code', deviceCode)
+        .maybeSingle();
 
-    if (devErr) {
-      console.warn('[Telemetry API] Error looking up device:', devErr.message);
+      if (devErr) {
+        // Fallback if buzzer_muted column is not yet migrated
+        const { data: devFallback } = await admin
+          .from('devices')
+          .select('id, user_id, device_code, device_name, status, is_paired, pairing_pin_hash, pin_expires_at, hmac_secret_hash, warn_threshold, crit_threshold, buzzer_enabled')
+          .eq('device_code', deviceCode)
+          .maybeSingle();
+        device = devFallback;
+      } else {
+        device = devWithMute;
+      }
     }
 
     // 1. Zero-Trust Authentication: HMAC-SHA256, Webhook Secret, Initial PIN Auto-Provisioning, or User Session
@@ -252,12 +264,21 @@ export async function POST(request: Request) {
 
     let savedRecord = null;
     let dbStatus = 'unconfigured';
+    const warnThreshold = Number(device.warn_threshold ?? 2.0);
+    const critThreshold = Number(device.crit_threshold ?? 4.0);
+    const buzzerEnabled = device.buzzer_enabled !== undefined ? Boolean(device.buzzer_enabled) : true;
+    let effectiveBuzzerMuted = Boolean(device.buzzer_muted ?? false);
 
     if (admin && device) {
       const isSensorError = temperatureC <= -120 || String(body.status || '').toUpperCase() === 'ERR';
+      const isCriticalDanger = !isSensorError && temperatureC > critThreshold;
       const isMicroSdError = sdStatus === 'NO_SD' || sdStatus === 'ERROR';
-      const warnThreshold = Number(device.warn_threshold ?? 2.0);
       const nextStatus: 'online' | 'warning' = isSensorError || temperatureC > warnThreshold ? 'warning' : 'online';
+
+      // Auto-unmute buzzer if temperature returns to safe level
+      if (!isSensorError && !isCriticalDanger && effectiveBuzzerMuted) {
+        effectiveBuzzerMuted = false;
+      }
 
       const deviceUpdatePayload: Record<string, unknown> = {
         status: nextStatus,
@@ -265,6 +286,7 @@ export async function POST(request: Request) {
         is_paired: true,
         last_temperature_c: temperatureC,
         last_seen_at: new Date().toISOString(),
+        ...(device.buzzer_muted !== undefined ? { buzzer_muted: effectiveBuzzerMuted } : {}),
       };
 
       if (provisionedHmacSecret) {
@@ -318,6 +340,58 @@ export async function POST(request: Request) {
         savedRecord = inserted;
       }
 
+      // Critical Thermal Danger (> crit_threshold): notify + dispatch real alert email
+      if (isCriticalDanger) {
+        const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+        const critTitle = 'Peringatan Bahaya: Suhu Palka Melewati Batas Kritis';
+        const { data: recentCrit } = await admin
+          .from('activity_logs')
+          .select('id')
+          .eq('device_id', device.id)
+          .eq('title', critTitle)
+          .gte('created_at', fiveMinutesAgo)
+          .limit(1);
+
+        if (!recentCrit || recentCrit.length === 0) {
+          let channelSent = 'Dashboard Only (Email belum dikonfigurasi)';
+          const { data: ownerProfile } = await admin
+            .from('profiles')
+            .select('email, full_name')
+            .eq('id', device.user_id)
+            .maybeSingle();
+
+          if (ownerProfile?.email) {
+            const emailRes = await sendCriticalThermalAlertEmail({
+              toEmail: ownerProfile.email,
+              recipientName: ownerProfile.full_name,
+              deviceName: String(device.device_name || deviceCode),
+              deviceCode,
+              temperatureC,
+              critThreshold,
+            });
+            channelSent = emailRes.channel;
+          }
+
+          await logActivityIfNotSpam({
+            admin,
+            userId: device.user_id,
+            deviceId: device.id,
+            deviceCode,
+            category: 'Peringatan',
+            title: critTitle,
+            description: `Suhu pada ${device.device_name || deviceCode} mencapai ${temperatureC.toFixed(1)}°C (melewati batas kritis ${critThreshold.toFixed(1)}°C). Segera periksa kondisi es palka.`,
+            status: 'Peringatan',
+            metadata: { temperature_c: temperatureC, crit_threshold: critThreshold, channel_sent: channelSent },
+            alsoNotify: {
+              severity: 'critical',
+              triggerValue: `${temperatureC.toFixed(1)}°C`,
+              actionType: 'mute_buzzer',
+              channelSent,
+            },
+          });
+        }
+      }
+
       // Hardware error tracking with 5-minute anti-spam deduplication
       if (isSensorError) {
         await logActivityIfNotSpam({
@@ -331,9 +405,10 @@ export async function POST(request: Request) {
           status: 'Peringatan',
           metadata: { temperature_c: temperatureC, sd_status: sdStatus },
           alsoNotify: {
-            severity: 'critical',
+            severity: 'warning',
             triggerValue: `${temperatureC}°C`,
             actionType: 'view_diagnostics',
+            channelSent: 'Dashboard Only',
           },
         });
       }
@@ -361,6 +436,11 @@ export async function POST(request: Request) {
       status: 'success',
       dbStatus,
       is_paired: true,
+      buzzer_enabled: buzzerEnabled,
+      buzzer_muted: effectiveBuzzerMuted,
+      mute_buzzer: effectiveBuzzerMuted,
+      warn_threshold: warnThreshold,
+      crit_threshold: critThreshold,
       ...(provisionedHmacSecret ? { hmac_secret: provisionedHmacSecret } : {}),
       data: {
         deviceCode,

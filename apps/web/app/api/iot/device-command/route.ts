@@ -104,15 +104,25 @@ export async function POST(request: Request) {
           })
           .eq('id', targetDevice.id);
       } else if (action === 'MUTE_BUZZER') {
-        await admin
+        const { error: muteErr } = await admin
           .from('devices')
           .update({
-            buzzer_enabled: false,
+            buzzer_muted: true,
           })
           .eq('id', targetDevice.id);
+
+        if (muteErr) {
+          // Graceful fallback if buzzer_muted column hasn't been migrated yet
+          await admin
+            .from('devices')
+            .update({
+              buzzer_enabled: false,
+            })
+            .eq('id', targetDevice.id);
+        }
       } else if (action === 'UPDATE_CONFIG' && body.config) {
         const cfg = body.config;
-        await admin
+        const { error: cfgErr } = await admin
           .from('devices')
           .update({
             telemetry_interval_sec: cfg.telemetryIntervalSec,
@@ -121,9 +131,25 @@ export async function POST(request: Request) {
             warn_threshold: cfg.warnThreshold,
             crit_threshold: cfg.critThreshold,
             buzzer_enabled: cfg.buzzerEnabled,
+            ...(cfg.buzzerEnabled ? { buzzer_muted: false } : {}),
             placement: cfg.placement,
           })
           .eq('id', targetDevice.id);
+
+        if (cfgErr) {
+          await admin
+            .from('devices')
+            .update({
+              telemetry_interval_sec: cfg.telemetryIntervalSec,
+              sd_interval_sec: cfg.sdIntervalSec,
+              temp_offset: cfg.tempOffset,
+              warn_threshold: cfg.warnThreshold,
+              crit_threshold: cfg.critThreshold,
+              buzzer_enabled: cfg.buzzerEnabled,
+              placement: cfg.placement,
+            })
+            .eq('id', targetDevice.id);
+        }
       }
     }
 

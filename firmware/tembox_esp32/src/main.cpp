@@ -59,14 +59,17 @@ constexpr uint8_t PIN_LED_G = 13;
 constexpr uint8_t PIN_LED_B = 21;
 constexpr bool COMMON_ANODE = false;
 
-// 6. Tombol Reset Wi-Fi Fisik (BOOT bawaan ESP32)
+// 6. Buzzer Alarm Fisik
+constexpr uint8_t PIN_BUZZER = 2;
+
+// 7. Tombol Reset Wi-Fi Fisik (BOOT bawaan ESP32)
 constexpr uint8_t PIN_BOOT_BTN = 0;
 
 // ============================================================================
 // KONSTANTA OPERASIONAL & AMBANG BATAS SUHU
 // ============================================================================
-constexpr float TEMP_WARN_THRESHOLD = 2.0f;
-constexpr float TEMP_CRIT_THRESHOLD = 4.0f;
+float warnThreshold = 2.0f;
+float critThreshold = 4.0f;
 constexpr unsigned long LCD_SWITCH_INTERVAL_MS     = 4000;
 constexpr unsigned long TELEMETRY_INTERVAL_MS      = 10000;
 constexpr unsigned long SENSOR_READ_INTERVAL_MS    = 2000;
@@ -92,6 +95,9 @@ String savedHmacSecret = "";
 bool isPaired = false;
 bool sdAvailable = false;
 bool isWifiSetupMode = false;
+bool buzzerEnabled = true;
+bool buzzerMuted = false;
+bool wasCriticalCondition = false;
 
 float currentTemp = -127.0f;
 bool sensorValid = false;
@@ -101,12 +107,14 @@ unsigned long lastSensorReadMs = 0;
 unsigned long lastLcdSwitchMs  = 0;
 unsigned long lastTelemetryMs  = 0;
 unsigned long lastLedBlinkMs   = 0;
+unsigned long lastBuzzerToggleMs = 0;
 unsigned long lastPinRotateMs  = 0;
 const unsigned long PIN_ROTATE_INTERVAL_MS = 300000; // 5 menit (300.000 ms)
 unsigned long bootPressStartMs = 0;
 bool bootPressActive = false;
 uint8_t lcdPage = 0;
 bool ledBlinkState = false;
+bool buzzerBeepState = false;
 
 // ============================================================================
 // FUNGSI UTILITAS LED RGB (PWM)
@@ -131,8 +139,8 @@ void updateRgbIndicator(unsigned long now) {
     return;
   }
 
-  if (!sensorValid || currentTemp > TEMP_CRIT_THRESHOLD) {
-    // Merah berkedip cepat saat suhu bahaya (> 4.0 C) atau sensor error
+  if (!sensorValid || currentTemp > critThreshold) {
+    // Merah berkedip cepat saat suhu bahaya (> critThreshold) atau sensor error
     if (now - lastLedBlinkMs >= 180) {
       lastLedBlinkMs = now;
       ledBlinkState = !ledBlinkState;
@@ -141,14 +149,40 @@ void updateRgbIndicator(unsigned long now) {
     return;
   }
 
-  if (currentTemp > TEMP_WARN_THRESHOLD) {
-    // Kuning solid saat waspada (2.1 - 4.0 C)
+  if (currentTemp > warnThreshold) {
+    // Kuning solid saat waspada (warnThreshold .. critThreshold)
     setRgbColor(255, 180, 0);
     return;
   }
 
-  // Hijau solid saat suhu aman (<= 2.0 C)
+  // Hijau solid saat suhu aman (<= warnThreshold)
   setRgbColor(0, 220, 40);
+}
+
+// ============================================================================
+// FUNGSI KONTROL BUZZER FISIK & REMOTE MUTE
+// ============================================================================
+void updateBuzzerIndicator(unsigned long now) {
+  bool isDangerCondition = (!sensorValid || currentTemp > critThreshold);
+
+  // Jika suhu sempat kembali aman lalu naik bahaya lagi, reset mute agar alarm berbunyi
+  if (!isDangerCondition && wasCriticalCondition) {
+    buzzerMuted = false;
+  }
+  wasCriticalCondition = isDangerCondition;
+
+  if (buzzerEnabled && !buzzerMuted && isDangerCondition && !isWifiSetupMode) {
+    if (now - lastBuzzerToggleMs >= 300) {
+      lastBuzzerToggleMs = now;
+      buzzerBeepState = !buzzerBeepState;
+      digitalWrite(PIN_BUZZER, buzzerBeepState ? HIGH : LOW);
+    }
+  } else {
+    if (buzzerBeepState) {
+      buzzerBeepState = false;
+    }
+    digitalWrite(PIN_BUZZER, LOW);
+  }
 }
 
 // ============================================================================
@@ -366,6 +400,20 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
       if (respDoc["is_paired"].is<bool>() && respDoc["is_paired"].as<bool>()) {
         setDevicePaired(true);
       }
+      if (respDoc["buzzer_enabled"].is<bool>()) {
+        buzzerEnabled = respDoc["buzzer_enabled"].as<bool>();
+      }
+      if (respDoc["buzzer_muted"].is<bool>()) {
+        buzzerMuted = respDoc["buzzer_muted"].as<bool>();
+      } else if (respDoc["mute_buzzer"].is<bool>()) {
+        buzzerMuted = respDoc["mute_buzzer"].as<bool>();
+      }
+      if (respDoc["warn_threshold"].is<float>() || respDoc["warn_threshold"].is<int>()) {
+        warnThreshold = respDoc["warn_threshold"].as<float>();
+      }
+      if (respDoc["crit_threshold"].is<float>() || respDoc["crit_threshold"].is<int>()) {
+        critThreshold = respDoc["crit_threshold"].as<float>();
+      }
     }
     return true;
   }
@@ -522,9 +570,9 @@ void readTemperatureSensor() {
   } else {
     sensorValid = true;
     currentTemp = t;
-    if (currentTemp <= TEMP_WARN_THRESHOLD) {
+    if (currentTemp <= warnThreshold) {
       insulationStatus = "AMAN";
-    } else if (currentTemp <= TEMP_CRIT_THRESHOLD) {
+    } else if (currentTemp <= critThreshold) {
       insulationStatus = "WASPADA";
     } else {
       insulationStatus = "BAHAYA";
@@ -568,6 +616,8 @@ void setup() {
   pinMode(PIN_LED_R, OUTPUT);
   pinMode(PIN_LED_G, OUTPUT);
   pinMode(PIN_LED_B, OUTPUT);
+  pinMode(PIN_BUZZER, OUTPUT);
+  digitalWrite(PIN_BUZZER, LOW);
 
   lcd.begin(16, 2);
   lcd.clear();
@@ -600,8 +650,9 @@ void loop() {
   // 2. Rotasi PIN otomatis tiap 5 menit jika belum terkoneksi ke user
   rotatePairingPinIfNeeded();
 
-  // 3. Update indikator LED RGB sesuai status
+  // 3. Update indikator LED RGB & Buzzer fisik sesuai status
   updateRgbIndicator(now);
+  updateBuzzerIndicator(now);
 
   // 3. Baca sensor suhu DS18B20 tiap 2 detik
   if (now - lastSensorReadMs >= SENSOR_READ_INTERVAL_MS) {
