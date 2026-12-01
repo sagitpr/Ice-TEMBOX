@@ -60,14 +60,14 @@ const STATIC_DIAGNOSTIC_KNOWLEDGE: DiagnosticRule[] = [
     ],
   },
   {
-    errorCode: 'MQTT_TLS_HANDSHAKE_FAIL',
-    symptomTitle: 'Koneksi MQTT Terputus / Gagal Handshake Port 8883',
-    hardwareComponent: 'MQTT',
-    rootCause: 'Sinyal antena seluler 4G/GSM lemah di zona tengah laut atau sertifikat CA broker belum cocok dengan konfigurasi token.',
+    errorCode: 'DEVICE_OFFLINE_OR_UNSYNCED',
+    symptomTitle: 'Perangkat Belum Mengirim Telemetri / Gagal Autentikasi HMAC',
+    hardwareComponent: 'Wi-Fi / HTTPS Telemetry',
+    rootCause: 'ESP32 belum terhubung ke jaringan Wi-Fi, berada di zona tanpa sinyal laut, atau gagal autentikasi PIN/HMAC-SHA256 saat POST ke /api/telemetry.',
     resolutionSteps: [
-      'Pastikan antena eksternal 4G terpasang tegak di atas atap dek kapal bebas halangan logam.',
-      'Perangkat secara otomatis mencatat data ke MicroSD jika MQTT putus, data tetap aman.',
-      'Unduh file "tembox-config.json" dari menu pengaturan dan salin ke MicroSD untuk memperbarui token broker.',
+      'Pastikan ESP32 terhubung ke Wi-Fi 2.4 GHz (indikator LCD Layar 2 menampilkan ONLINE).',
+      'Jika baru saja di-pair atau PIN berubah, pastikan perangkat mengirim payload dengan PIN terbaru atau lakukan Re-Pair.',
+      'Jika sedang di tengah laut tanpa sinyal, data tetap aman tercatat di kartu MicroSD dan akan tersinkronisasi otomatis saat kembali online.',
     ],
   },
   {
@@ -87,12 +87,77 @@ export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => ({}));
     const query = typeof body.query === 'string' ? body.query.trim() : '';
-    const currentTemp = typeof body.current_temp === 'number' ? body.current_temp : null;
-    const currentSdStatus = typeof body.sd_status === 'string' ? body.sd_status : null;
-    const currentStatus = typeof body.current_status === 'string' ? body.current_status : null;
+    const deviceId = typeof body.device_id === 'string' ? body.device_id.trim() : '';
+    let currentTemp = typeof body.current_temp === 'number' ? body.current_temp : null;
+    let currentSdStatus = typeof body.sd_status === 'string' ? body.sd_status : null;
+    let currentStatus = typeof body.current_status === 'string' ? body.current_status : null;
+    let lastSeenAt: string | null = null;
+    let latestAuthError: string | null = null;
+
+    const hasSupabase = Boolean(
+      process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
+    );
+
+    if (hasSupabase && deviceId) {
+      try {
+        const admin = getSupabaseAdmin();
+        const [{ data: dev }, { data: latestLog }, { data: latestConnErr }] = await Promise.all([
+          admin
+            .from('devices')
+            .select('id, status, last_temperature_c, last_seen_at')
+            .eq('id', deviceId)
+            .maybeSingle(),
+          admin
+            .from('telemetry_logs')
+            .select('sd_status, temperature_c')
+            .eq('device_id', deviceId)
+            .order('recorded_at', { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+          admin
+            .from('activity_logs')
+            .select('title, description, created_at')
+            .eq('device_id', deviceId)
+            .eq('category', 'Koneksi')
+            .eq('status', 'Peringatan')
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+        ]);
+
+        if (dev) {
+          lastSeenAt = dev.last_seen_at || null;
+          if (dev.last_temperature_c !== null && dev.last_temperature_c !== undefined) {
+            currentTemp = Number(dev.last_temperature_c);
+          }
+          const isRecent = dev.last_seen_at
+            ? Date.now() - new Date(dev.last_seen_at).getTime() < 30000
+            : false;
+          currentStatus = isRecent ? (dev.status === 'warning' ? 'warning' : 'online') : 'offline';
+        }
+
+        if (latestLog?.sd_status) {
+          currentSdStatus = latestLog.sd_status;
+        }
+
+        if (latestConnErr?.description) {
+          latestAuthError = `${latestConnErr.title}: ${latestConnErr.description}`;
+        }
+      } catch {
+        // Fallback to request body metrics
+      }
+    }
 
     // 1. Automatic Heuristic Problem Detection
     const detectedAnomalies: DiagnosticRule[] = [];
+
+    if (currentStatus === 'offline' || !lastSeenAt) {
+      const offlineRule = { ...STATIC_DIAGNOSTIC_KNOWLEDGE[4] };
+      if (latestAuthError) {
+        offlineRule.rootCause = latestAuthError;
+      }
+      detectedAnomalies.push(offlineRule);
+    }
 
     if (currentTemp !== null) {
       if (currentTemp <= -120) {
@@ -106,10 +171,6 @@ export async function POST(request: Request) {
 
     if (currentSdStatus && currentSdStatus !== 'OK' && currentSdStatus !== 'OK_SYNCED') {
       detectedAnomalies.push(STATIC_DIAGNOSTIC_KNOWLEDGE[2]); // SD_CARD_MOUNT_ERROR
-    }
-
-    if (currentStatus === 'offline') {
-      detectedAnomalies.push(STATIC_DIAGNOSTIC_KNOWLEDGE[4]); // MQTT_TLS_HANDSHAKE_FAIL
     }
 
     // 2. Query Search: Search through Knowledge Base
@@ -140,11 +201,6 @@ export async function POST(request: Request) {
         });
       }
     }
-
-    // Check if Supabase pgvector is configured for additional embeddings
-    const hasSupabase = Boolean(
-      process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
-    );
 
     let vectorSearched = false;
     if (hasSupabase && query) {

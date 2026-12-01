@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { getSupabaseClient } from '../modules/supabase/supabaseClient';
 import {
   fetchDevices,
   addDevice,
@@ -91,8 +92,109 @@ export function useSettingsLogic() {
       }
     };
     loadInitialData();
+
+    // Supabase Realtime subscription for instant device status & telemetry updates
+    let channel: ReturnType<ReturnType<typeof getSupabaseClient>['channel']> | null = null;
+    try {
+      const supabase = getSupabaseClient();
+      channel = supabase
+        .channel('tembox-settings-realtime')
+        .on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'devices' },
+          (payload) => {
+            const updated = payload.new as Record<string, unknown>;
+            if (!updated?.id) return;
+            const lastSeenAt = typeof updated.last_seen_at === 'string' ? updated.last_seen_at : null;
+            const lastTemp =
+              updated.last_temperature_c !== null && updated.last_temperature_c !== undefined
+                ? Number(updated.last_temperature_c)
+                : null;
+            const isRecent = lastSeenAt ? Date.now() - new Date(lastSeenAt).getTime() < 30000 : false;
+            const nextStatus: 'online' | 'offline' = isRecent || updated.status === 'online' ? 'online' : 'offline';
+
+            setDevices((prev) =>
+              prev.map((d) =>
+                d.id === updated.id
+                  ? {
+                      ...d,
+                      status: nextStatus,
+                      lastTemperatureC: lastTemp ?? d.lastTemperatureC,
+                      lastSeenAt: lastSeenAt ?? d.lastSeenAt,
+                      lastSyncAt: lastSeenAt ? new Date(lastSeenAt).toLocaleString('id-ID') : d.lastSyncAt,
+                      isPaired: updated.is_paired !== undefined ? Boolean(updated.is_paired) : d.isPaired,
+                    }
+                  : d
+              )
+            );
+
+            setSelectedDevice((prev) =>
+              prev && prev.id === updated.id
+                ? {
+                    ...prev,
+                    status: nextStatus,
+                    lastTemperatureC: lastTemp ?? prev.lastTemperatureC,
+                    lastSeenAt: lastSeenAt ?? prev.lastSeenAt,
+                    lastSyncAt: lastSeenAt ? new Date(lastSeenAt).toLocaleString('id-ID') : prev.lastSyncAt,
+                    isPaired: updated.is_paired !== undefined ? Boolean(updated.is_paired) : prev.isPaired,
+                  }
+                : prev
+            );
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'telemetry_logs' },
+          (payload) => {
+            const log = payload.new as Record<string, unknown>;
+            if (!log?.device_id) return;
+            const recordedAt = typeof log.recorded_at === 'string' ? log.recorded_at : new Date().toISOString();
+            const tempC =
+              log.temperature_c !== null && log.temperature_c !== undefined
+                ? Number(log.temperature_c)
+                : null;
+
+            setDevices((prev) =>
+              prev.map((d) =>
+                d.id === log.device_id
+                  ? {
+                      ...d,
+                      status: 'online',
+                      lastTemperatureC: tempC ?? d.lastTemperatureC,
+                      lastSeenAt: recordedAt,
+                      lastSyncAt: new Date(recordedAt).toLocaleString('id-ID'),
+                    }
+                  : d
+              )
+            );
+
+            setSelectedDevice((prev) =>
+              prev && prev.id === log.device_id
+                ? {
+                    ...prev,
+                    status: 'online',
+                    lastTemperatureC: tempC ?? prev.lastTemperatureC,
+                    lastSeenAt: recordedAt,
+                    lastSyncAt: new Date(recordedAt).toLocaleString('id-ID'),
+                  }
+                : prev
+            );
+          }
+        )
+        .subscribe();
+    } catch {
+      // Realtime optional if Supabase env is not set
+    }
+
     return () => {
       isMounted = false;
+      if (channel) {
+        try {
+          getSupabaseClient().removeChannel(channel);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
     };
   }, []);
 

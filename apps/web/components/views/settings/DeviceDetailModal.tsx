@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { getSupabaseClient } from '../../../modules/supabase/supabaseClient';
 import {
   X,
   Sliders,
@@ -73,9 +74,39 @@ export const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
   const [diagnosticsResults, setDiagnosticsResults] = useState<DiagnosticResult[]>([]);
   const [detectedAnomalies, setDetectedAnomalies] = useState<DiagnosticResult[]>([]);
 
+  // Fetch diagnostics from API (evaluates actual DB telemetry, sd_status, & activity_logs)
+  const fetchDiagnostics = useCallback(
+    async (query = '', currentTemp: number | null = null, status = 'online', devId?: string) => {
+      const targetDeviceId = devId || selectedDevice?.id;
+      try {
+        setLoadingDiagnostics(true);
+        const res = await fetch('/api/iot/diagnostics', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query,
+            device_id: targetDeviceId,
+            current_temp: currentTemp !== null ? currentTemp : selectedDevice?.lastTemperatureC,
+            current_status: status,
+          }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          setDetectedAnomalies(data.detectedAnomalies || []);
+          setDiagnosticsResults(data.searchResults || []);
+        }
+      } catch {
+        // Handled gracefully
+      } finally {
+        setLoadingDiagnostics(false);
+      }
+    },
+    [selectedDevice?.id, selectedDevice?.lastTemperatureC]
+  );
+
   // Sync state with selected device whenever modal opens
   useEffect(() => {
-    if (selectedDevice) {
+    if (selectedDevice && detailModalOpen) {
       setTelemetryInterval(selectedDevice.telemetryIntervalSec || 30);
       setSdInterval(selectedDevice.microSdIntervalSec || 15);
       setTempOffset(selectedDevice.tempOffset !== undefined ? selectedDevice.tempOffset : 0.0);
@@ -87,35 +118,46 @@ export const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
       setNewRotatedPin(null);
       setSyncFeedback('');
 
-      // Fetch auto-diagnostics
-      fetchDiagnostics('', selectedDevice.lastTemperatureC, selectedDevice.status);
+      fetchDiagnostics('', selectedDevice.lastTemperatureC, selectedDevice.status, selectedDevice.id);
     }
-  }, [selectedDevice, detailModalOpen]);
+  }, [selectedDevice, detailModalOpen, fetchDiagnostics]);
 
-  // Fetch diagnostics from API
-  const fetchDiagnostics = async (query = '', currentTemp: number | null = null, status = 'online') => {
+  // Real-time Diagnostics listener for telemetry_logs & activity_logs
+  useEffect(() => {
+    if (!detailModalOpen || !selectedDevice?.id) return;
+    let channel: ReturnType<ReturnType<typeof getSupabaseClient>['channel']> | null = null;
     try {
-      setLoadingDiagnostics(true);
-      const res = await fetch('/api/iot/diagnostics', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query,
-          current_temp: currentTemp !== null ? currentTemp : selectedDevice?.lastTemperatureC,
-          current_status: status,
-        }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        setDetectedAnomalies(data.detectedAnomalies || []);
-        setDiagnosticsResults(data.searchResults || []);
-      }
+      const supabase = getSupabaseClient();
+      channel = supabase
+        .channel(`device-detail-${selectedDevice.id}`)
+        .on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'telemetry_logs', filter: `device_id=eq.${selectedDevice.id}` },
+          () => {
+            fetchDiagnostics(diagSearchQuery, null, 'online', selectedDevice.id);
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'activity_logs', filter: `device_id=eq.${selectedDevice.id}` },
+          () => {
+            fetchDiagnostics(diagSearchQuery, null, selectedDevice.status, selectedDevice.id);
+          }
+        )
+        .subscribe();
     } catch {
-      // Handled gracefully
-    } finally {
-      setLoadingDiagnostics(false);
+      // Optional
     }
-  };
+    return () => {
+      if (channel) {
+        try {
+          getSupabaseClient().removeChannel(channel);
+        } catch {
+          // Ignore
+        }
+      }
+    };
+  }, [detailModalOpen, selectedDevice?.id, selectedDevice?.status, diagSearchQuery, fetchDiagnostics]);
 
   // Submit Hardware Config Form
   const handleSaveConfig = async (e: React.FormEvent) => {
@@ -295,6 +337,12 @@ export const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
                 </div>
                 <span style={{ fontSize: '11.5px', color: '#64748B', fontFamily: 'monospace', display: 'block', marginTop: '2px' }}>
                   ID: {serialNumber}
+                  {selectedDevice.lastTemperatureC !== null && selectedDevice.lastTemperatureC !== undefined
+                    ? ` • Suhu: ${selectedDevice.lastTemperatureC.toFixed(1)}°C`
+                    : ''}
+                  {selectedDevice.lastSeenAt
+                    ? ` • Sync: ${new Date(selectedDevice.lastSeenAt).toLocaleTimeString('id-ID')}`
+                    : ''}
                 </span>
               </div>
               <button
@@ -795,7 +843,7 @@ export const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
                     >
                       <CheckCircle size={15} color="#16A34A" />
                       <span style={{ fontSize: '12px', fontWeight: 600, color: '#166534' }}>
-                        Modul sensor dan komponen palka ({selectedDevice.name}) terdeteksi normal.
+                        Semua Sistem Hardware &amp; Telemetri ({selectedDevice.name}) Berjalan Normal.
                       </span>
                     </div>
                   )}

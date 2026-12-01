@@ -6,12 +6,75 @@ import { requireServerAuth, verifyServerSession } from '../../../modules/auth/se
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+const SAFE_CODE_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
+
+function hashSha256(text: string): string {
+  return crypto.createHash('sha256').update(text.trim()).digest('hex');
+}
+
 function deriveHmacSecret(deviceId: string): string {
   const masterKey = process.env.IOT_HMAC_MASTER_KEY || process.env.JWT_SECRET;
   if (!masterKey) {
     throw new Error('FATAL: IOT_HMAC_MASTER_KEY atau JWT_SECRET belum dikonfigurasi.');
   }
   return crypto.createHmac('sha256', masterKey).update(deviceId.trim().toUpperCase()).digest('hex');
+}
+
+async function logActivityIfNotSpam(params: {
+  admin: ReturnType<typeof getSupabaseAdmin>;
+  userId: string;
+  deviceId: string;
+  deviceCode: string;
+  category: string;
+  title: string;
+  description: string;
+  status: string;
+  metadata?: Record<string, unknown>;
+  alsoNotify?: {
+    severity: 'warning' | 'critical' | 'info';
+    triggerValue?: string;
+    actionType?: string;
+  };
+}) {
+  const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  const { data: recent } = await params.admin
+    .from('activity_logs')
+    .select('id')
+    .eq('device_id', params.deviceId)
+    .eq('title', params.title)
+    .gte('created_at', fiveMinutesAgo)
+    .limit(1);
+
+  if (recent && recent.length > 0) {
+    return;
+  }
+
+  await params.admin.from('activity_logs').insert({
+    user_id: params.userId,
+    device_id: params.deviceId,
+    device_code: params.deviceCode,
+    category: params.category,
+    title: params.title,
+    description: params.description,
+    source: 'ESP32',
+    status: params.status,
+    metadata: params.metadata || {},
+  });
+
+  if (params.alsoNotify) {
+    await params.admin.from('notifications').insert({
+      user_id: params.userId,
+      device_id: params.deviceId,
+      device_name: params.deviceCode,
+      title: params.title,
+      message: params.description,
+      severity: params.alsoNotify.severity,
+      category: 'warning',
+      trigger_value: params.alsoNotify.triggerValue || null,
+      action_type: params.alsoNotify.actionType || 'view_diagnostics',
+      is_read: false,
+    });
+  }
 }
 
 export async function POST(request: Request) {
@@ -28,41 +91,92 @@ export async function POST(request: Request) {
     }
 
     const deviceCode = typeof body.device_code === 'string' && body.device_code.trim()
-      ? body.device_code.trim()
+      ? body.device_code.trim().toUpperCase()
       : typeof body.device_id === 'string' && body.device_id.trim()
-        ? body.device_id.trim()
+        ? body.device_id.trim().toUpperCase()
         : '';
 
-    if (!deviceCode) {
+    if (!deviceCode || !SAFE_CODE_REGEX.test(deviceCode)) {
       return NextResponse.json(
-        { success: false, error: 'device_code atau device_id wajib disertakan.' },
+        { success: false, error: 'device_code atau device_id valid wajib disertakan.' },
         { status: 400 }
       );
     }
 
-    // 1. Zero-Trust Authentication: Require either valid HMAC signature, valid webhook secret, or authenticated device owner session
+    const hasSupabase = Boolean(
+      process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
+    );
+
+    const admin = hasSupabase ? getSupabaseAdmin() : null;
+
+    // Look up device first so we can verify PIN/HMAC and log auth errors
+    const { data: device, error: devErr } = admin
+      ? await admin
+          .from('devices')
+          .select('id, user_id, device_code, status, is_paired, pairing_pin_hash, pin_expires_at, hmac_secret_hash, warn_threshold, crit_threshold')
+          .eq('device_code', deviceCode)
+          .maybeSingle()
+      : { data: null, error: null };
+
+    if (devErr) {
+      console.warn('[Telemetry API] Error looking up device:', devErr.message);
+    }
+
+    // 1. Zero-Trust Authentication: HMAC-SHA256, Webhook Secret, Initial PIN Auto-Provisioning, or User Session
     const signatureHeader = request.headers.get('x-tembox-signature') || (body.signature as string | undefined);
     const webhookSecretEnv = process.env.MQTT_WEBHOOK_SECRET?.trim();
     const incomingWebhookSecret = request.headers.get('x-webhook-secret') || '';
+    const incomingPin = typeof body.pairing_pin === 'string'
+      ? body.pairing_pin.trim()
+      : typeof body.pairing_pin === 'number'
+        ? String(body.pairing_pin)
+        : '';
     const rtcTimestampHeader = request.headers.get('x-tembox-timestamp') || (body.device_timestamp as string | undefined);
 
     let isAuthorizedDevice = false;
     let authenticatedOwnerId: string | null = null;
+    let provisionedHmacSecret: string | null = null;
+    let authFailureReason = 'Unauthorized: Diperlukan signature HMAC-SHA256 perangkat atau sesi login yang sah.';
 
     if (signatureHeader) {
       const secret = deriveHmacSecret(deviceCode);
       const computedSig = crypto.createHmac('sha256', secret).update(rawBodyText).digest('hex');
-      const sigBuf = Buffer.from(signatureHeader, 'hex');
+      const sigBuf = Buffer.from(signatureHeader.trim(), 'hex');
       const compBuf = Buffer.from(computedSig, 'hex');
       if (sigBuf.length !== compBuf.length || !crypto.timingSafeEqual(sigBuf, compBuf)) {
-        return NextResponse.json(
-          { success: false, error: 'Signature HMAC-SHA256 tidak valid atau kunci pairing tidak cocok.' },
-          { status: 401 }
-        );
+        authFailureReason = 'Signature HMAC-SHA256 tidak valid atau kunci pairing tidak cocok.';
+        if (admin && device) {
+          await logActivityIfNotSpam({
+            admin,
+            userId: device.user_id,
+            deviceId: device.id,
+            deviceCode,
+            category: 'Koneksi',
+            title: 'Gagal Autentikasi HMAC Perangkat',
+            description: authFailureReason,
+            status: 'Peringatan',
+          });
+        }
+        return NextResponse.json({ success: false, error: authFailureReason }, { status: 401 });
       }
       isAuthorizedDevice = true;
     } else if (webhookSecretEnv && incomingWebhookSecret && incomingWebhookSecret === webhookSecretEnv) {
       isAuthorizedDevice = true;
+    } else if (device && incomingPin && /^\d{6}$/.test(incomingPin) && device.pairing_pin_hash) {
+      // Auto-provisioning fallback: verify 6-digit pairing_pin from LCD 1602
+      const incomingPinHash = hashSha256(incomingPin);
+      const pinBuf = Buffer.from(incomingPinHash, 'hex');
+      const storedBuf = Buffer.from(device.pairing_pin_hash, 'hex');
+      const isPinNotExpired = !device.pin_expires_at || Date.now() <= new Date(device.pin_expires_at).getTime();
+
+      if (pinBuf.length === storedBuf.length && crypto.timingSafeEqual(pinBuf, storedBuf) && isPinNotExpired) {
+        isAuthorizedDevice = true;
+        provisionedHmacSecret = deriveHmacSecret(deviceCode);
+      } else {
+        authFailureReason = isPinNotExpired
+          ? 'PIN pairing dari ESP32 tidak cocok dengan database.'
+          : 'PIN pairing pada perangkat sudah kedaluwarsa. Lakukan Re-Pair dari dashboard.';
+      }
     } else {
       const session = await verifyServerSession(request);
       if (session.authenticated && session.user) {
@@ -71,26 +185,33 @@ export async function POST(request: Request) {
     }
 
     if (!isAuthorizedDevice && !authenticatedOwnerId) {
-      return NextResponse.json(
-        { success: false, error: 'Unauthorized: Diperlukan signature HMAC-SHA256 perangkat atau sesi login yang sah.' },
-        { status: 401 }
-      );
+      if (admin && device) {
+        await logActivityIfNotSpam({
+          admin,
+          userId: device.user_id,
+          deviceId: device.id,
+          deviceCode,
+          category: 'Koneksi',
+          title: 'Gagal Autentikasi Perangkat (401)',
+          description: authFailureReason,
+          status: 'Peringatan',
+        });
+      }
+      return NextResponse.json({ success: false, error: authFailureReason }, { status: 401 });
     }
 
-    // Check RTC timestamp if provided
     if (rtcTimestampHeader) {
       const rtcTime = new Date(rtcTimestampHeader).getTime();
       if (isNaN(rtcTime)) {
         return NextResponse.json(
-          { success: false, error: 'Timestamp RTC DS3231 tidak valid.' },
+          { success: false, error: 'Timestamp RTC tidak valid.' },
           { status: 400 }
         );
       }
-      // Clock skew check (allow reasonable window e.g. 24 hours for offline sync logs)
       const diffHours = Math.abs(Date.now() - rtcTime) / (1000 * 60 * 60);
       if (diffHours > 720 && !body.is_offline_sync) {
         return NextResponse.json(
-          { success: false, error: 'Timestamp RTC DS3231 melebihi toleransi drift waktu sistem.' },
+          { success: false, error: 'Timestamp RTC melebihi toleransi drift waktu sistem.' },
           { status: 400 }
         );
       }
@@ -115,104 +236,123 @@ export async function POST(request: Request) {
     const recordedAt = body.recorded_at ? new Date(String(body.recorded_at)).toISOString() : new Date().toISOString();
     const deviceTimestamp = rtcTimestampHeader ? new Date(rtcTimestampHeader).toISOString() : recordedAt;
 
-    // Check if Supabase is configured
-    const hasSupabase = Boolean(
-      process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
-    );
+    if (!device) {
+      return NextResponse.json(
+        { success: false, error: `Perangkat ${deviceCode} belum terdaftar. Silakan lakukan pairing terlebih dahulu.` },
+        { status: 404 }
+      );
+    }
+
+    if (authenticatedOwnerId && device.user_id !== authenticatedOwnerId) {
+      return NextResponse.json(
+        { success: false, error: 'Forbidden: Anda tidak memiliki akses ke perangkat ini.' },
+        { status: 403 }
+      );
+    }
 
     let savedRecord = null;
     let dbStatus = 'unconfigured';
 
-    if (hasSupabase) {
-      try {
-        const admin = getSupabaseAdmin();
+    if (admin && device) {
+      const isSensorError = temperatureC <= -120 || String(body.status || '').toUpperCase() === 'ERR';
+      const isMicroSdError = sdStatus === 'NO_SD' || sdStatus === 'ERROR';
+      const warnThreshold = Number(device.warn_threshold ?? 2.0);
+      const nextStatus: 'online' | 'warning' = isSensorError || temperatureC > warnThreshold ? 'warning' : 'online';
 
-        // 1. Look up device by code
-        const { data: device, error: devErr } = await admin
-          .from('devices')
-          .select('id, user_id, device_code, status, is_paired')
-          .eq('device_code', deviceCode)
-          .maybeSingle();
+      const deviceUpdatePayload: Record<string, unknown> = {
+        status: nextStatus,
+        connection_status: 'online',
+        is_paired: true,
+        last_temperature_c: temperatureC,
+        last_seen_at: new Date().toISOString(),
+      };
 
-        if (devErr) {
-          console.warn('[Telemetry API] Error looking up device:', devErr.message);
-        }
-
-        if (!device) {
-          return NextResponse.json(
-            { success: false, error: `Perangkat ${deviceCode} belum terdaftar. Silakan lakukan pairing terlebih dahulu.` },
-            { status: 404 }
-          );
-        }
-
-        if (authenticatedOwnerId && device.user_id !== authenticatedOwnerId) {
-          return NextResponse.json(
-            { success: false, error: 'Forbidden: Anda tidak memiliki akses ke perangkat ini.' },
-            { status: 403 }
-          );
-        }
-
-        if (device) {
-          // Update device status & last temperature & last_seen_at heartbeat
-          await admin
-            .from('devices')
-            .update({
-              status: 'online',
-              connection_status: 'online',
-              last_temperature_c: temperatureC,
-              last_seen_at: new Date().toISOString(),
-            })
-            .eq('id', device.id);
-
-          // 2. Insert telemetry log
-          const logPayloadWithExtensions: Record<string, unknown> = {
-            device_id: device.id,
-            temperature_c: temperatureC,
-            humidity_pct: humidityPct,
-            battery_pct: batteryPct,
-            signal_rssi: signalRssi,
-            ping_ms: pingMs,
-            sd_status: sdStatus,
-            offline_queue_count: offlineQueueCount,
-            device_timestamp: deviceTimestamp,
-            is_offline_sync: isOfflineSync,
-            recorded_at: recordedAt,
-          };
-
-          const { data: inserted, error: insertErr } = await admin
-            .from('telemetry_logs')
-            .insert(logPayloadWithExtensions)
-            .select()
-            .maybeSingle();
-
-          if (insertErr) {
-            console.warn('[Telemetry API] Extended insert fallback to base:', insertErr.message);
-            const basePayload = {
-              device_id: device.id,
-              temperature_c: temperatureC,
-              humidity_pct: humidityPct,
-              battery_pct: batteryPct,
-              signal_rssi: signalRssi,
-              is_offline_sync: isOfflineSync,
-              recorded_at: recordedAt,
-            };
-            const { data: baseInserted } = await admin
-              .from('telemetry_logs')
-              .insert(basePayload)
-              .select()
-              .maybeSingle();
-
-            savedRecord = baseInserted;
-          } else {
-            savedRecord = inserted;
-          }
-
-          dbStatus = 'persisted';
-        }
-      } catch (dbErr) {
-        console.error('[Telemetry API Database Error]:', dbErr);
-        dbStatus = 'db_error';
+      if (provisionedHmacSecret) {
+        const secretHash = hashSha256(provisionedHmacSecret);
+        deviceUpdatePayload.hmac_secret_hash = secretHash;
+        deviceUpdatePayload.mqtt_token_hash = secretHash;
       }
+
+      await admin
+        .from('devices')
+        .update(deviceUpdatePayload)
+        .eq('id', device.id);
+
+      const logPayloadWithExtensions: Record<string, unknown> = {
+        device_id: device.id,
+        temperature_c: temperatureC,
+        humidity_pct: humidityPct,
+        battery_pct: batteryPct,
+        signal_rssi: signalRssi,
+        ping_ms: pingMs,
+        sd_status: sdStatus,
+        offline_queue_count: offlineQueueCount,
+        device_timestamp: deviceTimestamp,
+        is_offline_sync: isOfflineSync,
+        recorded_at: recordedAt,
+      };
+
+      const { data: inserted, error: insertErr } = await admin
+        .from('telemetry_logs')
+        .insert(logPayloadWithExtensions)
+        .select()
+        .maybeSingle();
+
+      if (insertErr) {
+        const basePayload = {
+          device_id: device.id,
+          temperature_c: temperatureC,
+          humidity_pct: humidityPct,
+          battery_pct: batteryPct,
+          signal_rssi: signalRssi,
+          is_offline_sync: isOfflineSync,
+          recorded_at: recordedAt,
+        };
+        const { data: baseInserted } = await admin
+          .from('telemetry_logs')
+          .insert(basePayload)
+          .select()
+          .maybeSingle();
+        savedRecord = baseInserted;
+      } else {
+        savedRecord = inserted;
+      }
+
+      // Hardware error tracking with 5-minute anti-spam deduplication
+      if (isSensorError) {
+        await logActivityIfNotSpam({
+          admin,
+          userId: device.user_id,
+          deviceId: device.id,
+          deviceCode,
+          category: 'Peringatan',
+          title: 'Sensor Suhu DS18B20 Error (-127°C)',
+          description: `Sensor suhu DS18B20 pada ${deviceCode} tidak terbaca (${temperatureC}°C). Periksa kabel DATA di pin GPIO 4 (D4) dan resistor pull-up 4.7kΩ.`,
+          status: 'Peringatan',
+          metadata: { temperature_c: temperatureC, sd_status: sdStatus },
+          alsoNotify: {
+            severity: 'critical',
+            triggerValue: `${temperatureC}°C`,
+            actionType: 'view_diagnostics',
+          },
+        });
+      }
+
+      if (isMicroSdError) {
+        await logActivityIfNotSpam({
+          admin,
+          userId: device.user_id,
+          deviceId: device.id,
+          deviceCode,
+          category: 'MicroSD Sync',
+          title: 'Modul MicroSD Tidak Terdeteksi (NO_SD)',
+          description: `Modul MicroSD pada ${deviceCode} gagal mount (${sdStatus}). Periksa pin SPI CS=GPIO 5 (D5), daya VCC 5V, dan pastikan kartu berformat FAT32.`,
+          status: 'Peringatan',
+          metadata: { sd_status: sdStatus },
+        });
+      }
+
+      dbStatus = 'persisted';
     }
 
     return NextResponse.json({
@@ -221,6 +361,7 @@ export async function POST(request: Request) {
       status: 'success',
       dbStatus,
       is_paired: true,
+      ...(provisionedHmacSecret ? { hmac_secret: provisionedHmacSecret } : {}),
       data: {
         deviceCode,
         temperatureC,

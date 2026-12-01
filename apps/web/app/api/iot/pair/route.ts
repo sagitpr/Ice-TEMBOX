@@ -224,16 +224,18 @@ export async function POST(request: Request) {
           }
         }
 
-        // Update device pairing state
+        // Update device pairing state (keep pairing_pin_hash temporarily for ESP32 auto-provisioning)
+        const pinExpiry = new Date(Date.now() + 30 * 60 * 1000).toISOString();
         const { error: updateErr } = await admin
           .from('devices')
           .update({
             device_name: boxName,
             user_id: userId,
             is_paired: true,
-            pairing_pin_hash: null, // Consumed
-            pin_expires_at: null,
+            pairing_pin_hash: pinHash,
+            pin_expires_at: pinExpiry,
             hmac_secret_hash: hmacSecretHash,
+            mqtt_token_hash: hmacSecretHash,
             status: 'online',
             connection_status: 'online',
             last_seen_at: new Date().toISOString(),
@@ -249,6 +251,7 @@ export async function POST(request: Request) {
       } else {
         const allowedPlacements = ['Palka Kiri', 'Palka Kanan', 'Palka Utama'];
         const normalizedPlacement = allowedPlacements.includes(boxName) ? boxName : 'Palka Utama';
+        const pinExpiry = new Date(Date.now() + 30 * 60 * 1000).toISOString();
 
         // Pre-insert new device matching LCD 1602 credentials
         const { data: newDev, error: insertErr } = await admin
@@ -260,7 +263,10 @@ export async function POST(request: Request) {
             serial_number: cleanDeviceId,
             placement: normalizedPlacement,
             is_paired: true,
+            pairing_pin_hash: pinHash,
+            pin_expires_at: pinExpiry,
             hmac_secret_hash: hmacSecretHash,
+            mqtt_token_hash: hmacSecretHash,
             status: 'online',
             connection_status: 'online',
             telemetry_interval_sec: 30,

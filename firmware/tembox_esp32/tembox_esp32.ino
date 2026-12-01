@@ -23,10 +23,10 @@ const char* DEFAULT_WIFI_SSID = "";
 const char* DEFAULT_WIFI_PASS = "";
 
 // Endpoint telemetri TEMBOX
-const char* TELEMETRY_URL = "https://ice-tembox.web.id/api/telemetry";
+const char* TELEMETRY_URL = "https://www.ice-tembox.web.id/api/telemetry";
 
 // Opsional: Salin HMAC Secret dari dashboard web saat pairing jika diaktifkan
-const char* HMAC_SECRET = "";
+const char* HMAC_SECRET = "55fbd6d8b9a08cc38b3583d1cf5786735dc32041382537bd120d63f196dd4054";
 
 // ============================================================================
 // KONFIGURASI PIN HARDWARE (BEBAS BENTROK)
@@ -88,6 +88,7 @@ Preferences prefs;
 
 String deviceId = "";
 String pairingPin = "";
+String savedHmacSecret = "";
 bool isPaired = false;
 bool sdAvailable = false;
 bool isWifiSetupMode = false;
@@ -187,7 +188,12 @@ void initDeviceIdentity() {
 
   prefs.begin("tembox", true);
   isPaired = prefs.getBool("is_paired", false);
+  savedHmacSecret = prefs.getString("hmac_secret", "");
   prefs.end();
+
+  if (savedHmacSecret.length() > 0) {
+    isPaired = true;
+  }
 
   if (!isPaired) {
     generateRandomPairingPin();
@@ -319,8 +325,10 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
 
   WiFiClientSecure client;
   client.setInsecure();
+  client.setTimeout(5000);
 
   HTTPClient http;
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   if (!http.begin(client, TELEMETRY_URL)) {
     return false;
   }
@@ -329,8 +337,9 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
   http.addHeader("Content-Type", "application/json");
   http.addHeader("x-tembox-timestamp", timestamp);
 
-  if (strlen(HMAC_SECRET) > 0) {
-    String sig = computeHmacHex(String(HMAC_SECRET), jsonPayload);
+  String activeSecret = (strlen(HMAC_SECRET) > 0) ? String(HMAC_SECRET) : savedHmacSecret;
+  if (activeSecret.length() > 0) {
+    String sig = computeHmacHex(activeSecret, jsonPayload);
     http.addHeader("x-tembox-signature", sig);
   }
 
@@ -338,10 +347,22 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
   String resp = http.getString();
   http.end();
 
-  Serial.printf("[HTTP] POST %s -> %d | %s\n", TELEMETRY_URL, httpCode, resp.c_str());
+  Serial.printf("[HTTP] POST %s -> %d (%s) | %s\n",
+                TELEMETRY_URL, httpCode, http.errorToString(httpCode).c_str(), resp.c_str());
   if (httpCode >= 200 && httpCode < 300) {
     JsonDocument respDoc;
     if (deserializeJson(respDoc, resp) == DeserializationError::Ok) {
+      if (respDoc["hmac_secret"].is<const char*>()) {
+        String newSecret = String(respDoc["hmac_secret"].as<const char*>());
+        newSecret.trim();
+        if (newSecret.length() > 0 && newSecret != savedHmacSecret) {
+          savedHmacSecret = newSecret;
+          prefs.begin("tembox", false);
+          prefs.putString("hmac_secret", savedHmacSecret);
+          prefs.end();
+          Serial.println("[TEMBOX] HMAC Secret berhasil disimpan ke NVS.");
+        }
+      }
       if (respDoc["is_paired"].is<bool>() && respDoc["is_paired"].as<bool>()) {
         setDevicePaired(true);
       }
@@ -475,6 +496,9 @@ void handleBootResetButton(unsigned long now) {
       lcd.setCursor(0, 1);
       lcd.print("Restart ESP32");
       setRgbColor(0, 0, 255);
+      prefs.begin("tembox", false);
+      prefs.clear();
+      prefs.end();
       wm.resetSettings();
       delay(1000);
       ESP.restart();
@@ -598,16 +622,20 @@ void loop() {
     String ts = getIsoTimestamp();
     bool wifiOnline = (WiFi.status() == WL_CONNECTED);
 
+    if (!sensorValid) {
+      Serial.println("[SENSOR] Peringatan: DS18B20 tidak terbaca (-127 C), tetap kirim status ke server...");
+    }
+
     appendCsvLog(ts, currentTemp, insulationStatus, wifiOnline);
 
-    if (wifiOnline && sensorValid) {
+    if (wifiOnline) {
       bool sent = sendTelemetryPayload(currentTemp, ts, insulationStatus, false);
       if (sent) {
         syncOfflineQueue();
       } else {
         enqueueOfflineLog(ts, currentTemp, insulationStatus);
       }
-    } else if (sensorValid) {
+    } else {
       enqueueOfflineLog(ts, currentTemp, insulationStatus);
     }
   }
