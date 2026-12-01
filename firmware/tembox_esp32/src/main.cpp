@@ -109,7 +109,10 @@ unsigned long lastTelemetryMs  = 0;
 unsigned long lastLedBlinkMs   = 0;
 unsigned long lastBuzzerToggleMs = 0;
 unsigned long lastPinRotateMs  = 0;
+unsigned long lastWifiReconnectMs = 0;
+unsigned long lastSdRetryMs    = 0;
 const unsigned long PIN_ROTATE_INTERVAL_MS = 300000; // 5 menit (300.000 ms)
+constexpr unsigned long RECONNECT_RETRY_INTERVAL_MS = 30000; // 30 detik
 unsigned long bootPressStartMs = 0;
 bool bootPressActive = false;
 uint8_t lcdPage = 0;
@@ -279,12 +282,39 @@ String getIsoTimestamp() {
 // MICROSD LOGGING & OFFLINE QUEUE
 // ============================================================================
 void initMicroSd() {
+  pinMode(PIN_SD_CS, OUTPUT);
+  digitalWrite(PIN_SD_CS, HIGH);
+  delay(50);
+
   SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
-  if (!SD.begin(PIN_SD_CS)) {
+
+  bool mounted = SD.begin(PIN_SD_CS, SPI, 4000000); // 4 MHz untuk stabilitas breadboard
+  if (!mounted) {
+    Serial.println("[SD] Mount 4 MHz gagal, mencoba fallback 1 MHz...");
+    SD.end();
+    delay(50);
+    mounted = SD.begin(PIN_SD_CS, SPI, 1000000);
+  }
+
+  if (!mounted) {
     sdAvailable = false;
-    Serial.println("[SD] MicroSD tidak terdeteksi atau gagal mount.");
+    Serial.println("[SD] Gagal mount MicroSD (cek kabel SPI CS=5, SCK=18, MISO=19, MOSI=23, VCC=5V, format FAT32).");
     return;
   }
+
+  uint8_t cardType = SD.cardType();
+  if (cardType == CARD_NONE) {
+    sdAvailable = false;
+    SD.end();
+    Serial.println("[SD] Slot MicroSD kosong (CARD_NONE) — kartu belum terpasang.");
+    return;
+  }
+
+  const char* cardTypeStr =
+    cardType == CARD_MMC  ? "MMC" :
+    cardType == CARD_SD   ? "SDSC" :
+    cardType == CARD_SDHC ? "SDHC" : "UNKNOWN";
+  uint64_t cardSizeMb = SD.cardSize() / (1024ULL * 1024ULL);
 
   sdAvailable = true;
   if (!SD.exists(LOG_FILE_PATH)) {
@@ -294,7 +324,7 @@ void initMicroSd() {
       f.close();
     }
   }
-  Serial.println("[SD] MicroSD siap digunakan.");
+  Serial.printf("[SD] MicroSD siap (%s, %llu MB).\n", cardTypeStr, static_cast<unsigned long long>(cardSizeMb));
 }
 
 void appendCsvLog(const String& timestamp, float tempC, const String& statusStr, bool isOnline) {
@@ -517,9 +547,9 @@ void connectWiFi() {
   lcd.print("IP: 192.168.4.1");
 
   wm.setCleanConnect(true);
-  wm.setConnectRetries(1);
+  wm.setConnectRetries(3);
   wm.setConfigPortalTimeout(180);
-  wm.setConnectTimeout(20);
+  wm.setConnectTimeout(15);
 
   bool connected = wm.autoConnect("TEMBOX-SETUP");
   isWifiSetupMode = false;
@@ -653,6 +683,21 @@ void loop() {
   // 3. Update indikator LED RGB & Buzzer fisik sesuai status
   updateRgbIndicator(now);
   updateBuzzerIndicator(now);
+
+  // 3b. Auto-reconnect Wi-Fi & Auto-retry MicroSD tiap 30 detik secara non-blocking
+  if (now - lastWifiReconnectMs >= RECONNECT_RETRY_INTERVAL_MS) {
+    lastWifiReconnectMs = now;
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("[WiFi] Terputus, mencoba reconnect otomatis...");
+      WiFi.reconnect();
+    }
+  }
+
+  if (!sdAvailable && (now - lastSdRetryMs >= RECONNECT_RETRY_INTERVAL_MS)) {
+    lastSdRetryMs = now;
+    Serial.println("[SD] Mencoba inisialisasi ulang MicroSD...");
+    initMicroSd();
+  }
 
   // 3. Baca sensor suhu DS18B20 tiap 2 detik
   if (now - lastSensorReadMs >= SENSOR_READ_INTERVAL_MS) {
