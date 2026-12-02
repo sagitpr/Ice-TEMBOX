@@ -1,11 +1,14 @@
 #include <Arduino.h>
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WiFiManager.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
-#include <LiquidCrystal.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
 #include <SPI.h>
 #include <SD.h>
 #include <ThreeWire.h>
@@ -13,6 +16,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <mbedtls/md.h>
+#include <mqtt_client.h>
 
 // ============================================================================
 // KONFIGURASI OPSIONAL WI-FI & KEAMANAN
@@ -25,6 +29,11 @@ const char* DEFAULT_WIFI_PASS = "";
 // Endpoint telemetri TEMBOX
 const char* TELEMETRY_URL = "https://www.ice-tembox.web.id/api/telemetry";
 
+// Konfigurasi Broker MQTT (contoh: "mqtt://broker.emqx.io:1883" atau "mqtts://...")
+const char* MQTT_BROKER_URI = "";
+const char* MQTT_USERNAME   = "";
+const char* MQTT_PASSWORD   = "";
+
 // Opsional: Salin HMAC Secret dari dashboard web saat pairing jika diaktifkan
 const char* HMAC_SECRET = "55fbd6d8b9a08cc38b3583d1cf5786735dc32041382537bd120d63f196dd4054";
 
@@ -34,13 +43,9 @@ const char* HMAC_SECRET = "55fbd6d8b9a08cc38b3583d1cf5786735dc32041382537bd120d6
 // 1. Sensor Suhu DS18B20 (1-Wire)
 constexpr uint8_t PIN_DS18B20 = 4;
 
-// 2. LCD 16x2 (4-Bit Parallel via LiquidCrystal.h)
-constexpr uint8_t PIN_LCD_RS = 27;
-constexpr uint8_t PIN_LCD_E  = 26;
-constexpr uint8_t PIN_LCD_D4 = 25;
-constexpr uint8_t PIN_LCD_D5 = 33;
-constexpr uint8_t PIN_LCD_D6 = 32;
-constexpr uint8_t PIN_LCD_D7 = 14;
+// 2. LCD 16x2 I2C (Alamat 0x27)
+constexpr uint8_t PIN_I2C_SDA = 21;
+constexpr uint8_t PIN_I2C_SCL = 22;
 
 // 3. Modul MicroSD (VSPI)
 constexpr uint8_t PIN_SD_CS   = 5;
@@ -53,16 +58,19 @@ constexpr uint8_t PIN_RTC_CLK = 16;
 constexpr uint8_t PIN_RTC_DAT = 17;
 constexpr uint8_t PIN_RTC_RST = 15;
 
-// 5. LED RGB Status (PWM)
-constexpr uint8_t PIN_LED_R = 22;
+// 5. LED RGB Status (PWM - Common Cathode)
+constexpr uint8_t PIN_LED_R = 27;
 constexpr uint8_t PIN_LED_G = 13;
-constexpr uint8_t PIN_LED_B = 21;
+constexpr uint8_t PIN_LED_B = 26;
 constexpr bool COMMON_ANODE = false;
 
 // 6. Buzzer Alarm Fisik
 constexpr uint8_t PIN_BUZZER = 2;
 
-// 7. Tombol Reset Wi-Fi Fisik (BOOT bawaan ESP32)
+// 7. Sensor Tegangan Baterai 2S (ADC1_CH7 / GPIO 35)
+#define PIN_BAT_ADC 35
+
+// 8. Tombol Reset Wi-Fi Fisik (BOOT bawaan ESP32)
 constexpr uint8_t PIN_BOOT_BTN = 0;
 
 // ============================================================================
@@ -71,19 +79,32 @@ constexpr uint8_t PIN_BOOT_BTN = 0;
 float warnThreshold = 2.0f;
 float critThreshold = 4.0f;
 constexpr unsigned long LCD_SWITCH_INTERVAL_MS     = 4000;
-constexpr unsigned long TELEMETRY_INTERVAL_MS      = 10000;
-constexpr unsigned long SENSOR_READ_INTERVAL_MS    = 2000;
+constexpr unsigned long TELEMETRY_INTERVAL_MS      = 5000;
+constexpr unsigned long SENSOR_READ_INTERVAL_MS    = 5000;
 constexpr unsigned long BOOT_HOLD_RESET_MS         = 5000;
 constexpr unsigned long WIFI_CONNECT_TIMEOUT_MS    = 8000;
 constexpr char LOG_FILE_PATH[]   = "/tembox_log.csv";
 constexpr char QUEUE_FILE_PATH[] = "/tembox_queue.csv";
+constexpr char QUEUE_JSONL_PATH[] = "/queue.jsonl";
+
+esp_mqtt_client_handle_t mqttClient = nullptr;
+volatile bool mqttConnected = false;
+volatile int lastAckedMqttMsgId = -1;
+uint32_t msgSequence = 0;
+String mqttStatusTopic = "";
+String mqttTelemetryTopic = "";
+String mqttSyncTopic = "";
+String mqttAlertTopic = "";
+String mqttPingTopic = "";
+String mqttPongTopic = "";
+String mqttCmdTopic = "";
 
 // ============================================================================
 // OBJEK HARDWARE & GLOBAL STATE
 // ============================================================================
 OneWire oneWire(PIN_DS18B20);
 DallasTemperature sensors(&oneWire);
-LiquidCrystal lcd(PIN_LCD_RS, PIN_LCD_E, PIN_LCD_D4, PIN_LCD_D5, PIN_LCD_D6, PIN_LCD_D7);
+LiquidCrystal_I2C* lcdPtr = nullptr;
 ThreeWire myWire(PIN_RTC_DAT, PIN_RTC_CLK, PIN_RTC_RST);
 RtcDS1302<ThreeWire> rtc(myWire);
 WiFiManager wm;
@@ -93,7 +114,7 @@ String deviceId = "";
 String pairingPin = "";
 String savedHmacSecret = "";
 bool isPaired = false;
-bool sdAvailable = false;
+bool sdReady = false;
 bool isWifiSetupMode = false;
 bool buzzerEnabled = true;
 bool buzzerMuted = false;
@@ -102,6 +123,12 @@ bool wasCriticalCondition = false;
 float currentTemp = -127.0f;
 bool sensorValid = false;
 String insulationStatus = "ERROR";
+
+float batteryVoltage = 0.0f;
+int batteryPercent = 0;
+String batteryStatus = "BAT";
+float prevBatteryVoltage = 0.0f;
+unsigned long lastBatteryTrendMs = 0;
 
 unsigned long lastSensorReadMs = 0;
 unsigned long lastLcdSwitchMs  = 0;
@@ -284,29 +311,30 @@ String getIsoTimestamp() {
 void initMicroSd() {
   pinMode(PIN_SD_CS, OUTPUT);
   digitalWrite(PIN_SD_CS, HIGH);
+  pinMode(PIN_SD_MISO, INPUT_PULLUP);
   delay(50);
 
-  SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
+  SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI);
 
-  bool mounted = SD.begin(PIN_SD_CS, SPI, 4000000); // 4 MHz untuk stabilitas breadboard
+  bool mounted = SD.begin(PIN_SD_CS, SPI, 1000000); // 1 MHz untuk stabilitas breadboard
   if (!mounted) {
-    Serial.println("[SD] Mount 4 MHz gagal, mencoba fallback 1 MHz...");
+    Serial.println("[SD] Mount 1 MHz gagal, mencoba ulang 400 kHz...");
     SD.end();
-    delay(50);
-    mounted = SD.begin(PIN_SD_CS, SPI, 1000000);
+    delay(200);
+    mounted = SD.begin(PIN_SD_CS, SPI, 400000); // Fallback 400 kHz
   }
 
   if (!mounted) {
-    sdAvailable = false;
-    Serial.println("[SD] Gagal mount MicroSD (cek kabel SPI CS=5, SCK=18, MISO=19, MOSI=23, VCC=5V, format FAT32).");
+    sdReady = false;
+    Serial.println("[SD] Peringatan: Gagal mount MicroSD (cek kabel SPI 18/19/23/5 & FAT32).");
     return;
   }
 
   uint8_t cardType = SD.cardType();
   if (cardType == CARD_NONE) {
-    sdAvailable = false;
+    sdReady = false;
     SD.end();
-    Serial.println("[SD] Slot MicroSD kosong (CARD_NONE) — kartu belum terpasang.");
+    Serial.println("[SD] Peringatan: Slot MicroSD kosong (CARD_NONE).");
     return;
   }
 
@@ -316,7 +344,7 @@ void initMicroSd() {
     cardType == CARD_SDHC ? "SDHC" : "UNKNOWN";
   uint64_t cardSizeMb = SD.cardSize() / (1024ULL * 1024ULL);
 
-  sdAvailable = true;
+  sdReady = true;
   if (!SD.exists(LOG_FILE_PATH)) {
     File f = SD.open(LOG_FILE_PATH, FILE_WRITE);
     if (f) {
@@ -328,7 +356,7 @@ void initMicroSd() {
 }
 
 void appendCsvLog(const String& timestamp, float tempC, const String& statusStr, bool isOnline) {
-  if (!sdAvailable) return;
+  if (!sdReady) return;
 
   File f = SD.open(LOG_FILE_PATH, FILE_APPEND);
   if (f) {
@@ -338,12 +366,150 @@ void appendCsvLog(const String& timestamp, float tempC, const String& statusStr,
 }
 
 void enqueueOfflineLog(const String& timestamp, float tempC, const String& statusStr) {
-  if (!sdAvailable) return;
+  if (!sdReady) return;
 
   File q = SD.open(QUEUE_FILE_PATH, FILE_APPEND);
   if (q) {
     q.printf("%s,%.2f,%s\n", timestamp.c_str(), tempC, statusStr.c_str());
     q.close();
+  }
+}
+
+String buildTelemetryJson(float tempC, const String& timestamp, const String& statusStr, bool isOfflineSync) {
+  String msgId = deviceId + "-" + String(millis()) + "-" + String(++msgSequence);
+  JsonDocument doc;
+  doc["msg_id"] = msgId;
+  doc["device_id"] = deviceId;
+  doc["device_code"] = deviceId;
+  doc["pairing_pin"] = pairingPin;
+  doc["temperature"] = serialized(String(tempC, 2));
+  doc["temperature_c"] = serialized(String(tempC, 2));
+  doc["battery_voltage"] = serialized(String(batteryVoltage, 2));
+  doc["battery_pct"] = batteryPercent;
+  doc["timestamp"] = timestamp;
+  doc["device_timestamp"] = timestamp;
+  doc["status"] = statusStr;
+  doc["sd_status"] = sdReady ? "OK" : "NO_SD";
+  doc["signal_rssi"] = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
+  doc["is_offline_sync"] = isOfflineSync;
+
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+void enqueueJsonlLog(const String& jsonLine) {
+  if (!sdReady || jsonLine.length() == 0) return;
+
+  File q = SD.open(QUEUE_JSONL_PATH, FILE_APPEND);
+  if (q) {
+    q.println(jsonLine);
+    q.close();
+  }
+}
+
+bool mqttPublishWithAck(const String& topic, const String& payload, int qos, int retain) {
+  if (!mqttClient || !mqttConnected) return false;
+  lastAckedMqttMsgId = -1;
+  int msgId = esp_mqtt_client_publish(mqttClient, topic.c_str(), payload.c_str(), payload.length(), qos, retain);
+  if (msgId < 0) return false;
+  if (qos == 0) return true;
+
+  unsigned long startWait = millis();
+  while (millis() - startWait < 1500) {
+    if (lastAckedMqttMsgId == msgId) return true;
+    delay(10);
+  }
+  return false;
+}
+
+static void mqttEventHandler(void* handlerArgs, esp_event_base_t base, int32_t eventId, void* eventData) {
+  esp_mqtt_event_handle_t event = static_cast<esp_mqtt_event_handle_t>(eventData);
+  switch (static_cast<esp_mqtt_event_id_t>(eventId)) {
+    case MQTT_EVENT_CONNECTED: {
+      mqttConnected = true;
+      Serial.println("[MQTT] Terhubung ke broker, mengirim LWT online=true (QoS 1, retain=true)...");
+      String onlinePayload = "{\"online\":true,\"rssi\":" + String(WiFi.RSSI()) + "}";
+      esp_mqtt_client_publish(mqttClient, mqttStatusTopic.c_str(), onlinePayload.c_str(), onlinePayload.length(), 1, 1);
+      esp_mqtt_client_subscribe(mqttClient, mqttPingTopic.c_str(), 0);
+      esp_mqtt_client_subscribe(mqttClient, mqttCmdTopic.c_str(), 1);
+      break;
+    }
+    case MQTT_EVENT_DISCONNECTED:
+      mqttConnected = false;
+      Serial.println("[MQTT] Terputus dari broker.");
+      break;
+    case MQTT_EVENT_PUBLISHED:
+      lastAckedMqttMsgId = event->msg_id;
+      break;
+    case MQTT_EVENT_DATA: {
+      String topic = String(event->topic).substring(0, event->topic_len);
+      String data = String(event->data).substring(0, event->data_len);
+      if (topic == mqttPingTopic) {
+        JsonDocument pingDoc;
+        String reqId = data;
+        if (deserializeJson(pingDoc, data) == DeserializationError::Ok && pingDoc["req_id"].is<const char*>()) {
+          reqId = String(pingDoc["req_id"].as<const char*>());
+        }
+        JsonDocument pongDoc;
+        pongDoc["req_id"] = reqId;
+        pongDoc["device_id"] = deviceId;
+        pongDoc["ts"] = millis();
+        String pongPayload;
+        serializeJson(pongDoc, pongPayload);
+        esp_mqtt_client_publish(mqttClient, mqttPongTopic.c_str(), pongPayload.c_str(), pongPayload.length(), 0, 0);
+      } else if (topic == mqttCmdTopic) {
+        JsonDocument cmdDoc;
+        if (deserializeJson(cmdDoc, data) == DeserializationError::Ok) {
+          const char* action = cmdDoc["action"] | "";
+          if (strcmp(action, "MUTE_BUZZER") == 0) {
+            buzzerMuted = true;
+            digitalWrite(PIN_BUZZER, LOW);
+          } else if (strcmp(action, "UPDATE_CONFIG") == 0 && cmdDoc["config"].is<JsonObject>()) {
+            JsonObject cfg = cmdDoc["config"];
+            if (cfg["buzzerEnabled"].is<bool>()) buzzerEnabled = cfg["buzzerEnabled"].as<bool>();
+            if (cfg["warnThreshold"].is<float>() || cfg["warnThreshold"].is<int>()) warnThreshold = cfg["warnThreshold"].as<float>();
+            if (cfg["critThreshold"].is<float>() || cfg["critThreshold"].is<int>()) critThreshold = cfg["critThreshold"].as<float>();
+          }
+        }
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+void initMqtt() {
+  mqttStatusTopic    = "tembox/" + deviceId + "/status";
+  mqttTelemetryTopic = "tembox/" + deviceId + "/telemetry";
+  mqttSyncTopic      = "tembox/" + deviceId + "/sync";
+  mqttAlertTopic     = "tembox/" + deviceId + "/alert";
+  mqttPingTopic      = "tembox/" + deviceId + "/ping";
+  mqttPongTopic      = "tembox/" + deviceId + "/pong";
+  mqttCmdTopic       = "tembox/" + deviceId + "/cmd";
+
+  if (strlen(MQTT_BROKER_URI) == 0) {
+    Serial.println("[MQTT] MQTT_BROKER_URI kosong, menggunakan HTTPS telemetri.");
+    return;
+  }
+
+  esp_mqtt_client_config_t mqttCfg = {};
+  mqttCfg.broker.address.uri = MQTT_BROKER_URI;
+  if (strlen(MQTT_USERNAME) > 0) mqttCfg.credentials.username = MQTT_USERNAME;
+  if (strlen(MQTT_PASSWORD) > 0) mqttCfg.credentials.authentication.password = MQTT_PASSWORD;
+  mqttCfg.session.last_will.topic = mqttStatusTopic.c_str();
+  mqttCfg.session.last_will.msg = "{\"online\":false}";
+  mqttCfg.session.last_will.msg_len = 16;
+  mqttCfg.session.last_will.qos = 1;
+  mqttCfg.session.last_will.retain = 1;
+  mqttCfg.network.reconnect_timeout_ms = 5000;
+
+  mqttClient = esp_mqtt_client_init(&mqttCfg);
+  if (mqttClient) {
+    esp_mqtt_client_register_event(mqttClient, MQTT_EVENT_ANY, mqttEventHandler, nullptr);
+    esp_mqtt_client_start(mqttClient);
+    Serial.printf("[MQTT] Klien dimulai ke %s (LWT QoS 1, retain=true)\n", MQTT_BROKER_URI);
   }
 }
 
@@ -380,7 +546,8 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
   doc["timestamp"] = timestamp;
   doc["device_timestamp"] = timestamp;
   doc["status"] = statusStr;
-  doc["sd_status"] = sdAvailable ? "OK" : "NO_SD";
+  doc["sd_status"] = sdReady ? "OK" : "NO_SD";
+  doc["battery_pct"] = batteryPercent;
   doc["signal_rssi"] = WiFi.RSSI();
   doc["is_offline_sync"] = isOfflineSync;
 
@@ -451,7 +618,7 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
 }
 
 void syncOfflineQueue() {
-  if (!sdAvailable || WiFi.status() != WL_CONNECTED || !SD.exists(QUEUE_FILE_PATH)) return;
+  if (!sdReady || WiFi.status() != WL_CONNECTED || !SD.exists(QUEUE_FILE_PATH)) return;
 
   File q = SD.open(QUEUE_FILE_PATH, FILE_READ);
   if (!q) return;
@@ -505,6 +672,74 @@ void syncOfflineQueue() {
   }
 }
 
+void syncJsonlQueue() {
+  if (!sdReady || WiFi.status() != WL_CONNECTED || !SD.exists(QUEUE_JSONL_PATH)) return;
+  if (strlen(MQTT_BROKER_URI) > 0 && !mqttConnected) return;
+
+  File q = SD.open(QUEUE_JSONL_PATH, FILE_READ);
+  if (!q) return;
+
+  const char* tempJsonlPath = "/queue_tmp.jsonl";
+  if (SD.exists(tempJsonlPath)) SD.remove(tempJsonlPath);
+  File tmp = SD.open(tempJsonlPath, FILE_WRITE);
+
+  constexpr int MAX_SYNC_BATCH = 8;
+  int syncedCount = 0;
+  bool keepRemaining = false;
+
+  while (q.available()) {
+    String line = q.readStringUntil('\n');
+    line.trim();
+    if (line.length() == 0) continue;
+
+    if (!keepRemaining && syncedCount < MAX_SYNC_BATCH) {
+      bool acked = false;
+      if (mqttConnected) {
+        acked = mqttPublishWithAck(mqttSyncTopic, line, 1, 0);
+      } else {
+        // Fallback HTTPS jika broker MQTT tidak dikonfigurasi
+        JsonDocument doc;
+        if (deserializeJson(doc, line) == DeserializationError::Ok) {
+          float t = doc["temperature_c"] | -127.0f;
+          String ts = String(doc["timestamp"] | "");
+          String st = String(doc["status"] | "ERR");
+          acked = sendTelemetryPayload(t, ts, st, true);
+        }
+      }
+
+      if (acked) {
+        syncedCount++;
+        continue; // Hanya hapus dari antrean setelah ACK berhasil
+      } else {
+        keepRemaining = true;
+      }
+    }
+
+    if (tmp) {
+      tmp.println(line);
+    }
+  }
+
+  q.close();
+  if (tmp) tmp.close();
+
+  SD.remove(QUEUE_JSONL_PATH);
+  if (SD.exists(tempJsonlPath)) {
+    File check = SD.open(tempJsonlPath, FILE_READ);
+    bool hasRemaining = check && check.size() > 0;
+    if (check) check.close();
+    if (hasRemaining) {
+      SD.rename(tempJsonlPath, QUEUE_JSONL_PATH);
+    } else {
+      SD.remove(tempJsonlPath);
+    }
+  }
+
+  if (syncedCount > 0) {
+    Serial.printf("[SD-SYNC] %d baris dari /queue.jsonl berhasil dikirim & di-ACK.\n", syncedCount);
+  }
+}
+
 // ============================================================================
 // WI-FI OTOMATIS + WIFIMANAGER + RESET TOMBOL BOOT 5 DETIK
 // ============================================================================
@@ -518,11 +753,13 @@ void connectWiFi() {
 
   // 1. Jika DEFAULT_WIFI_SSID diisi, coba koneksi langsung selama 8 detik
   if (strlen(DEFAULT_WIFI_SSID) > 0) {
-    lcd.clear();
-    lcd.setCursor(0, 0);
-    lcd.print("Konek Wi-Fi...");
-    lcd.setCursor(0, 1);
-    lcd.print(String(DEFAULT_WIFI_SSID).substring(0, 16));
+    if (lcdPtr) {
+      lcdPtr->clear();
+      lcdPtr->setCursor(0, 0);
+      lcdPtr->print("Konek Wi-Fi...");
+      lcdPtr->setCursor(0, 1);
+      lcdPtr->print(String(DEFAULT_WIFI_SSID).substring(0, 16));
+    }
 
     WiFi.begin(DEFAULT_WIFI_SSID, DEFAULT_WIFI_PASS);
     unsigned long startWait = millis();
@@ -538,18 +775,23 @@ void connectWiFi() {
     Serial.println("[WiFi] Gagal konek ke DEFAULT_WIFI_SSID, lanjut ke WiFiManager.");
   }
 
-  // 2. WiFiManager dengan Portal Timeout 180 detik (AP: TEMBOX-SETUP)
+  // 2. WiFiManager dengan Portal Timeout 120 detik (AP: TEMBOX-SETUP)
   isWifiSetupMode = true;
-  lcd.clear();
-  lcd.setCursor(0, 0);
-  lcd.print("AP: TEMBOX-SETUP");
-  lcd.setCursor(0, 1);
-  lcd.print("IP: 192.168.4.1");
+  if (lcdPtr) {
+    lcdPtr->clear();
+    lcdPtr->setCursor(0, 0);
+    lcdPtr->print("AP: TEMBOX-SETUP");
+    lcdPtr->setCursor(0, 1);
+    lcdPtr->print("IP: 192.168.4.1");
+  }
 
   wm.setCleanConnect(true);
   wm.setConnectRetries(3);
-  wm.setConfigPortalTimeout(180);
+  wm.setConfigPortalTimeout(120);
   wm.setConnectTimeout(15);
+  wm.setAPCallback([](WiFiManager* myWiFiManager) {
+    setRgbColor(0, 0, 255);
+  });
 
   bool connected = wm.autoConnect("TEMBOX-SETUP");
   isWifiSetupMode = false;
@@ -568,11 +810,13 @@ void handleBootResetButton(unsigned long now) {
       bootPressActive = true;
       bootPressStartMs = now;
     } else if (now - bootPressStartMs >= BOOT_HOLD_RESET_MS) {
-      lcd.clear();
-      lcd.setCursor(0, 0);
-      lcd.print("Reset Wi-Fi...");
-      lcd.setCursor(0, 1);
-      lcd.print("Restart ESP32");
+      if (lcdPtr) {
+        lcdPtr->clear();
+        lcdPtr->setCursor(0, 0);
+        lcdPtr->print("Reset Wi-Fi...");
+        lcdPtr->setCursor(0, 1);
+        lcdPtr->print("Restart ESP32");
+      }
       setRgbColor(0, 0, 255);
       prefs.begin("tembox", false);
       prefs.clear();
@@ -590,13 +834,33 @@ void handleBootResetButton(unsigned long now) {
 // SENSOR & LCD DISPLAY (NON-BLOCKING)
 // ============================================================================
 void readTemperatureSensor() {
-  sensors.requestTemperatures();
-  float t = sensors.getTempCByIndex(0);
+  float t = DEVICE_DISCONNECTED_C;
+
+  for (int attempt = 1; attempt <= 3; attempt++) {
+    sensors.requestTemperatures();
+    t = sensors.getTempCByIndex(0);
+
+    bool isDisconnected = (t == DEVICE_DISCONNECTED_C || t < -55.0f || t > 125.0f);
+    bool isPowerOnReset = (fabsf(t - 85.0f) < 0.01f);
+
+    if (!isDisconnected && !isPowerOnReset) {
+      break;
+    }
+    if (attempt < 3) {
+      delay(50);
+    }
+  }
+
+  if (fabsf(t - 85.0f) < 0.01f) {
+    Serial.println("[DS18B20] Nilai power-on reset 85.0 C terdeteksi, diabaikan.");
+    return;
+  }
 
   if (t == DEVICE_DISCONNECTED_C || t < -55.0f || t > 125.0f) {
     sensorValid = false;
     currentTemp = -127.0f;
     insulationStatus = "ERR";
+    Serial.printf("[DS18B20] Error pembacaan suhu (%.2f C) setelah 3 percobaan.\n", t);
   } else {
     sensorValid = true;
     currentTemp = t;
@@ -607,63 +871,205 @@ void readTemperatureSensor() {
     } else {
       insulationStatus = "BAHAYA";
     }
+    Serial.printf("[DS18B20] Suhu: %.2f C | Status: %s\n", currentTemp, insulationStatus.c_str());
   }
 }
 
+void readBatterySensor() {
+  uint32_t sumMv = 0;
+  for (int i = 0; i < 16; i++) {
+    sumMv += analogReadMilliVolts(PIN_BAT_ADC);
+  }
+  float avgMv = static_cast<float>(sumMv) / 16.0f;
+  batteryVoltage = (avgMv / 1000.0f) * 3.0f;
+
+  // Hitung persentase Li-Ion 2S (6.40V = 0%, 8.40V = 100%)
+  float pct = ((batteryVoltage - 6.40f) / (8.40f - 6.40f)) * 100.0f;
+  if (pct < 0.0f) pct = 0.0f;
+  if (pct > 100.0f) pct = 100.0f;
+  batteryPercent = static_cast<int>(roundf(pct));
+
+  unsigned long now = millis();
+  if (batteryVoltage >= 8.32f) {
+    batteryStatus = "FULL";
+    prevBatteryVoltage = batteryVoltage;
+    lastBatteryTrendMs = now;
+  } else if (lastBatteryTrendMs == 0) {
+    batteryStatus = "BAT";
+    prevBatteryVoltage = batteryVoltage;
+    lastBatteryTrendMs = now;
+  } else if (now - lastBatteryTrendMs >= 12000) {
+    float delta = batteryVoltage - prevBatteryVoltage;
+    if (delta >= 0.025f) {
+      batteryStatus = "CHG";
+    } else if (delta <= -0.015f) {
+      batteryStatus = "BAT";
+    }
+    prevBatteryVoltage = batteryVoltage;
+    lastBatteryTrendMs = now;
+  }
+
+  Serial.printf("[BAT] Tegangan: %.2fV | %d%% | Status: %s\n",
+                batteryVoltage, batteryPercent, batteryStatus.c_str());
+}
+
 void renderLcdPage() {
-  lcd.clear();
+  if (!lcdPtr) return;
+  lcdPtr->clear();
   if (lcdPage == 0) {
-    lcd.setCursor(0, 0);
+    lcdPtr->setCursor(0, 0);
     if (sensorValid) {
       char line1[17];
       snprintf(line1, sizeof(line1), "Suhu: %.1f C", currentTemp);
-      lcd.print(line1);
+      lcdPtr->print(line1);
     } else {
-      lcd.print("Suhu: SENSOR ERR");
+      lcdPtr->print("Suhu: SENSOR ERR");
     }
 
-    lcd.setCursor(0, 1);
-    lcd.print("Status: " + insulationStatus);
-  } else {
-    lcd.setCursor(0, 0);
-    lcd.print("ID: " + deviceId);
+    lcdPtr->setCursor(0, 1);
+    lcdPtr->print("Status: " + insulationStatus);
+  } else if (lcdPage == 1) {
+    lcdPtr->setCursor(0, 0);
+    lcdPtr->print("ID: " + deviceId);
 
-    lcd.setCursor(0, 1);
+    lcdPtr->setCursor(0, 1);
     String netStr = (WiFi.status() == WL_CONNECTED) ? "ONLINE" : "OFFLINE";
     String line2 = isPaired
       ? ("TERHUBUNG " + netStr)
       : ("PIN:" + pairingPin + " " + netStr);
-    lcd.print(line2.substring(0, 16));
+    lcdPtr->print(line2.substring(0, 16));
+  } else {
+    char batLine1[17];
+    snprintf(batLine1, sizeof(batLine1), "BAT:%.2fV %d%%", batteryVoltage, batteryPercent);
+    lcdPtr->setCursor(0, 0);
+    lcdPtr->print(String(batLine1).substring(0, 16));
+
+    String chgStr = (batteryStatus == "FULL")
+      ? "CHG:PENUH"
+      : (batteryStatus == "CHG")
+        ? "CHG:ISI"
+        : "CHG:NORM";
+    String sdStr = sdReady ? "SD:OK" : "SD:ERR";
+    lcdPtr->setCursor(0, 1);
+    lcdPtr->print((chgStr + " " + sdStr).substring(0, 16));
   }
+}
+
+// ============================================================================
+// LAYAR SAMBUTAN (WELCOME SCREEN)
+// ============================================================================
+void printCenteredLcd(uint8_t row, const String& text) {
+  if (!lcdPtr) return;
+  String clipped = text.length() > 16 ? text.substring(0, 16) : text;
+  uint8_t col = (16 - clipped.length()) / 2;
+  lcdPtr->setCursor(col, row);
+  lcdPtr->print(clipped);
+}
+
+void showWelcomeScreen() {
+  if (!lcdPtr) return;
+
+  // Layar 1 (~1.8 detik): Biru lembut + bip singkat 80 ms
+  lcdPtr->clear();
+  printCenteredLcd(0, "SELAMAT DATANG");
+  printCenteredLcd(1, "Ice-TEMBOX IoT");
+  setRgbColor(0, 120, 255);
+  digitalWrite(PIN_BUZZER, HIGH);
+  delay(80);
+  digitalWrite(PIN_BUZZER, LOW);
+  delay(1720);
+
+  // Layar 2 (~1.3 detik): Hijau lembut
+  lcdPtr->clear();
+  printCenteredLcd(0, "Smart Cold-Chain");
+  printCenteredLcd(1, "Memuat Sistem...");
+  setRgbColor(0, 220, 120);
+  delay(1300);
+
+  setRgbColor(0, 0, 0);
 }
 
 // ============================================================================
 // SETUP & LOOP
 // ============================================================================
 void setup() {
-  Serial.begin(115200);
-  pinMode(PIN_BOOT_BTN, INPUT_PULLUP);
+  // Amankan pin boot & nonaktifkan brownout detector agar tidak boot-loop saat startup
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
+  pinMode(PIN_BUZZER, OUTPUT);
+  digitalWrite(PIN_BUZZER, LOW);
   pinMode(PIN_LED_R, OUTPUT);
   pinMode(PIN_LED_G, OUTPUT);
   pinMode(PIN_LED_B, OUTPUT);
-  pinMode(PIN_BUZZER, OUTPUT);
-  digitalWrite(PIN_BUZZER, LOW);
+  digitalWrite(PIN_LED_R, LOW);
+  digitalWrite(PIN_LED_G, LOW);
+  digitalWrite(PIN_LED_B, LOW);
 
-  lcd.begin(16, 2);
-  lcd.clear();
-  lcd.setCursor(0, 0);
-  lcd.print("Ice-TEMBOX IoT");
-  lcd.setCursor(0, 1);
-  lcd.print("Inisialisasi...");
+  Serial.begin(115200);
+  delay(50);
+  Serial.printf("[BOOT] Reset reason: %d\n", static_cast<int>(esp_reset_reason()));
+
+  pinMode(PIN_BOOT_BTN, INPUT_PULLUP);
+  pinMode(PIN_BAT_ADC, INPUT);
+
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  Wire.setClock(50000);
+  Wire.setTimeOut(50);
+
+  uint8_t lcdAddr = 0x27;
+  bool found0x27 = false;
+  bool found0x3F = false;
+  uint8_t fallbackAddr = 0;
+  uint8_t i2cCount = 0;
+  Serial.print("[I2C] Memindai perangkat I2C: ");
+  for (uint8_t addr = 1; addr < 127; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("0x%02X ", addr);
+      i2cCount++;
+      if (addr == 0x27) found0x27 = true;
+      else if (addr == 0x3F) found0x3F = true;
+      else if (fallbackAddr == 0 && ((addr >= 0x20 && addr <= 0x27) || (addr >= 0x38 && addr <= 0x3F))) {
+        fallbackAddr = addr;
+      }
+    }
+  }
+  Serial.println();
+
+  if (i2cCount == 0) {
+    Serial.println("[I2C] PERINGATAN: Tidak ada perangkat I2C terdeteksi! Cek VCC=5V, GND, SDA=21, SCL=22.");
+  }
+
+  if (found0x27) {
+    lcdAddr = 0x27;
+  } else if (found0x3F) {
+    lcdAddr = 0x3F;
+  } else if (fallbackAddr != 0) {
+    lcdAddr = fallbackAddr;
+  }
+  Serial.printf("[LCD] Menggunakan alamat I2C: 0x%02X\n", lcdAddr);
+
+  lcdPtr = new LiquidCrystal_I2C(lcdAddr, 16, 2);
+  lcdPtr->begin(16, 2);
+  lcdPtr->backlight();
+
+  showWelcomeScreen();
 
   initDeviceIdentity();
   sensors.begin();
+  sensors.setResolution(12);
+  uint8_t dsCount = sensors.getDeviceCount();
+  Serial.printf("[DS18B20] Jumlah sensor terdeteksi: %u\n", dsCount);
+  if (dsCount == 0) {
+    Serial.println("[DS18B20] Peringatan: Sensor belum terdeteksi di GPIO 4 (cek pull-up 4.7kOhm ke 3V3).");
+  }
   initRtc();
   initMicroSd();
 
   connectWiFi();
+  initMqtt();
 
   readTemperatureSensor();
+  readBatterySensor();
   renderLcdPage();
 
   lastSensorReadMs = millis();
@@ -693,26 +1099,27 @@ void loop() {
     }
   }
 
-  if (!sdAvailable && (now - lastSdRetryMs >= RECONNECT_RETRY_INTERVAL_MS)) {
+  if (!sdReady && (now - lastSdRetryMs >= RECONNECT_RETRY_INTERVAL_MS)) {
     lastSdRetryMs = now;
     Serial.println("[SD] Mencoba inisialisasi ulang MicroSD...");
     initMicroSd();
   }
 
-  // 3. Baca sensor suhu DS18B20 tiap 2 detik
+  // 3. Baca sensor suhu DS18B20 & baterai 2S tiap 2 detik
   if (now - lastSensorReadMs >= SENSOR_READ_INTERVAL_MS) {
     lastSensorReadMs = now;
     readTemperatureSensor();
+    readBatterySensor();
   }
 
-  // 4. Pergantian layar LCD 16x2 setiap 4 detik tanpa delay() blocking
+  // 4. Pergantian layar LCD 16x2 setiap 4 detik tanpa delay() blocking (3 halaman)
   if (now - lastLcdSwitchMs >= LCD_SWITCH_INTERVAL_MS) {
     lastLcdSwitchMs = now;
-    lcdPage = (lcdPage + 1) % 2;
+    lcdPage = (lcdPage + 1) % 3;
     renderLcdPage();
   }
 
-  // 5. Setiap 10 detik: catat ke MicroSD & kirim ke API / sinkronisasi offline queue
+  // 5. Setiap 5 detik: catat ke MicroSD & kirim via MQTT QoS 1 / HTTPS atau antre ke /queue.jsonl
   if (now - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
     lastTelemetryMs = now;
     String ts = getIsoTimestamp();
@@ -724,15 +1131,26 @@ void loop() {
 
     appendCsvLog(ts, currentTemp, insulationStatus, wifiOnline);
 
+    bool sent = false;
     if (wifiOnline) {
-      bool sent = sendTelemetryPayload(currentTemp, ts, insulationStatus, false);
-      if (sent) {
-        syncOfflineQueue();
-      } else {
-        enqueueOfflineLog(ts, currentTemp, insulationStatus);
+      if (mqttConnected) {
+        String liveJson = buildTelemetryJson(currentTemp, ts, insulationStatus, false);
+        sent = mqttPublishWithAck(mqttTelemetryTopic, liveJson, 1, 0);
+        if (sent && insulationStatus == "BAHAYA") {
+          mqttPublishWithAck(mqttAlertTopic, liveJson, 1, 0);
+        }
       }
+      if (!sent && strlen(MQTT_BROKER_URI) == 0) {
+        sent = sendTelemetryPayload(currentTemp, ts, insulationStatus, false);
+      }
+    }
+
+    if (sent) {
+      syncJsonlQueue();
+      syncOfflineQueue();
     } else {
-      enqueueOfflineLog(ts, currentTemp, insulationStatus);
+      String queuedJson = buildTelemetryJson(currentTemp, ts, insulationStatus, true);
+      enqueueJsonlLog(queuedJson);
     }
   }
 }
