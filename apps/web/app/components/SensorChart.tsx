@@ -108,8 +108,8 @@ export const SensorChart: React.FC<SensorChartProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <h2 className="panel-title">Grafik Suhu Real-Time</h2>
             {hasData && (
-              <span style={{ fontSize: '11px', color: '#059669', background: '#ECFDF5', padding: '1px 7px', borderRadius: '4px', fontWeight: 600 }}>
-                Live Stream
+              <span style={{ fontSize: '11.5px', color: '#059669', fontWeight: 600 }}>
+                • Live Stream
               </span>
             )}
           </div>
@@ -246,8 +246,9 @@ export const SensorChart: React.FC<SensorChartProps> = ({
                       width: '28px',
                       height: '28px',
                       borderRadius: '6px',
-                      background: isWarn ? '#FEF2F2' : isInfo ? '#E0F2FE' : '#ECFDF5',
-                      color: isWarn ? '#EF4444' : isInfo ? '#0284C7' : '#059669',
+                      background: isWarn ? '#FEF2F2' : isInfo ? '#F1F5F9' : '#F8FAFC',
+                      border: isWarn ? '1px solid #DC2626' : '1px solid #E2E8F0',
+                      color: isWarn ? '#DC2626' : isInfo ? '#0284C7' : '#059669',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',

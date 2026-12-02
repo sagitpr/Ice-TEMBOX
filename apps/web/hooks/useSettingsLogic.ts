@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { getSupabaseClient } from '../modules/supabase/supabaseClient';
+import { useTemboxRealtime } from './useTemboxRealtime';
 import {
   fetchDevices,
   addDevice,
@@ -32,8 +33,8 @@ export interface ToastMessage {
 export function useSettingsLogic() {
   const [devices, setDevices] = useState<TemboxDevice[]>([]);
   const [account, setAccount] = useState<UserAccount>({
-    fullName: 'Nelayan',
-    email: 'nelayan@example.com',
+    fullName: '',
+    email: '',
     role: 'Pemilik Armada / Operator TPI',
   });
   const [notifSettings, setNotifSettings] = useState<NotificationSettingState>({
@@ -186,8 +187,18 @@ export function useSettingsLogic() {
       // Realtime optional if Supabase env is not set
     }
 
+    const handleVisibilityOrOnline = () => {
+      if (document.visibilityState === 'visible') {
+        loadInitialData();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+    window.addEventListener('online', handleVisibilityOrOnline);
+
     return () => {
       isMounted = false;
+      document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+      window.removeEventListener('online', handleVisibilityOrOnline);
       if (channel) {
         try {
           getSupabaseClient().removeChannel(channel);
@@ -197,6 +208,45 @@ export function useSettingsLogic() {
       }
     };
   }, []);
+
+  const primaryDeviceCode = selectedDevice?.serialNumber || devices[0]?.serialNumber || null;
+  useTemboxRealtime(primaryDeviceCode, {
+    onTelemetry: (pt) => {
+      const recAt = pt.recorded_at || new Date().toISOString();
+      setDevices((prev) =>
+        prev.map((d) =>
+          d.serialNumber === primaryDeviceCode
+            ? {
+                ...d,
+                status: 'online',
+                lastTemperatureC: pt.temperature_c,
+                lastPingMs: pt.ping_ms ?? d.lastPingMs,
+                lastSeenAt: recAt,
+                lastSyncAt: new Date(recAt).toLocaleString('id-ID'),
+              }
+            : d
+        )
+      );
+    },
+    onStatusChange: (online) => {
+      setDevices((prev) =>
+        prev.map((d) =>
+          d.serialNumber === primaryDeviceCode
+            ? { ...d, status: online ? 'online' : 'offline' }
+            : d
+        )
+      );
+    },
+    onLatencyUpdate: (rttMs) => {
+      setDevices((prev) =>
+        prev.map((d) =>
+          d.serialNumber === primaryDeviceCode
+            ? { ...d, lastPingMs: rttMs }
+            : d
+        )
+      );
+    },
+  });
 
   // Auto-hide toast with cleanup
   useEffect(() => {

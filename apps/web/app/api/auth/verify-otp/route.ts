@@ -84,13 +84,14 @@ export async function POST(request: Request) {
       console.warn('[Verify OTP] Warning sending welcome email:', emailErr);
     }
 
-    // 4. Issue Production HS256 JWT
+    // 4. Issue Production HS256 JWT (30 days)
     const sessionToken = await signUserJwt({
       sub: userId,
       email: cleanEmail,
       name: finalName,
       role,
       google_verified: false,
+      expiresIn: '30d',
     });
 
     const response = NextResponse.json({
@@ -104,13 +105,13 @@ export async function POST(request: Request) {
       },
     });
 
-    // 5. Set HTTP-Only, Secure, SameSite=Lax Cookie
+    // 5. Set HTTP-Only, Secure, SameSite=Lax Persistent Cookie (30 days)
     response.cookies.set('tembox_auth_token', sessionToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: 24 * 60 * 60, // 24 hours
+      maxAge: 30 * 24 * 60 * 60,
     });
 
     return response;

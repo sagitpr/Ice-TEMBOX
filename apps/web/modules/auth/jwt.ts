@@ -24,7 +24,7 @@ export function getJwtSecretKey(): Uint8Array {
 }
 
 /**
- * Signs a production HS256 JWT valid for 24 hours.
+ * Signs a production HS256 JWT valid for 30 days by default.
  */
 export async function signUserJwt(payload: {
   sub: string;
@@ -44,7 +44,7 @@ export async function signUserJwt(payload: {
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(payload.sub)
     .setIssuedAt()
-    .setExpirationTime(payload.expiresIn || '24h')
+    .setExpirationTime(payload.expiresIn || '30d')
     .sign(secretKey);
 }
 

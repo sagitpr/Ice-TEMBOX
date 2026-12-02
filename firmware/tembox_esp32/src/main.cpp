@@ -138,6 +138,8 @@ unsigned long lastBuzzerToggleMs = 0;
 unsigned long lastPinRotateMs  = 0;
 unsigned long lastWifiReconnectMs = 0;
 unsigned long lastSdRetryMs    = 0;
+unsigned long lastLcdResyncMs  = 0;
+constexpr unsigned long LCD_RESYNC_INTERVAL_MS = 30000; // 30 detik auto-resync LCD
 const unsigned long PIN_ROTATE_INTERVAL_MS = 300000; // 5 menit (300.000 ms)
 constexpr unsigned long RECONNECT_RETRY_INTERVAL_MS = 30000; // 30 detik
 unsigned long bootPressStartMs = 0;
@@ -913,36 +915,53 @@ void readBatterySensor() {
                 batteryVoltage, batteryPercent, batteryStatus.c_str());
 }
 
+String sanitizeAsciiLcd(const String& text) {
+  String clean = "";
+  clean.reserve(text.length());
+  for (size_t i = 0; i < text.length(); i++) {
+    unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c >= 32 && c <= 126) {
+      clean += static_cast<char>(c);
+    }
+  }
+  return clean;
+}
+
+void printLcdLine(uint8_t row, const String& text) {
+  if (!lcdPtr) return;
+  String line = sanitizeAsciiLcd(text);
+  if (line.length() > 16) {
+    line = line.substring(0, 16);
+  }
+  while (line.length() < 16) {
+    line += ' ';
+  }
+  lcdPtr->setCursor(0, row);
+  lcdPtr->print(line);
+}
+
 void renderLcdPage() {
   if (!lcdPtr) return;
-  lcdPtr->clear();
   if (lcdPage == 0) {
-    lcdPtr->setCursor(0, 0);
     if (sensorValid) {
       char line1[17];
-      snprintf(line1, sizeof(line1), "Suhu: %.1f C", currentTemp);
-      lcdPtr->print(line1);
+      snprintf(line1, sizeof(line1), "SUHU: %.1f C", currentTemp);
+      printLcdLine(0, String(line1));
     } else {
-      lcdPtr->print("Suhu: SENSOR ERR");
+      printLcdLine(0, "Suhu: SENSOR ERR");
     }
-
-    lcdPtr->setCursor(0, 1);
-    lcdPtr->print("Status: " + insulationStatus);
+    printLcdLine(1, "Status: " + insulationStatus);
   } else if (lcdPage == 1) {
-    lcdPtr->setCursor(0, 0);
-    lcdPtr->print("ID: " + deviceId);
-
-    lcdPtr->setCursor(0, 1);
+    printLcdLine(0, "ID: " + deviceId);
     String netStr = (WiFi.status() == WL_CONNECTED) ? "ONLINE" : "OFFLINE";
     String line2 = isPaired
       ? ("TERHUBUNG " + netStr)
       : ("PIN:" + pairingPin + " " + netStr);
-    lcdPtr->print(line2.substring(0, 16));
+    printLcdLine(1, line2);
   } else {
     char batLine1[17];
     snprintf(batLine1, sizeof(batLine1), "BAT:%.2fV %d%%", batteryVoltage, batteryPercent);
-    lcdPtr->setCursor(0, 0);
-    lcdPtr->print(String(batLine1).substring(0, 16));
+    printLcdLine(0, String(batLine1));
 
     String chgStr = (batteryStatus == "FULL")
       ? "CHG:PENUH"
@@ -950,9 +969,15 @@ void renderLcdPage() {
         ? "CHG:ISI"
         : "CHG:NORM";
     String sdStr = sdReady ? "SD:OK" : "SD:ERR";
-    lcdPtr->setCursor(0, 1);
-    lcdPtr->print((chgStr + " " + sdStr).substring(0, 16));
+    printLcdLine(1, chgStr + " " + sdStr);
   }
+}
+
+void resyncLcd() {
+  if (!lcdPtr) return;
+  lcdPtr->begin(16, 2);
+  lcdPtr->backlight();
+  renderLcdPage();
 }
 
 // ============================================================================
@@ -960,10 +985,15 @@ void renderLcdPage() {
 // ============================================================================
 void printCenteredLcd(uint8_t row, const String& text) {
   if (!lcdPtr) return;
-  String clipped = text.length() > 16 ? text.substring(0, 16) : text;
-  uint8_t col = (16 - clipped.length()) / 2;
-  lcdPtr->setCursor(col, row);
-  lcdPtr->print(clipped);
+  String clipped = sanitizeAsciiLcd(text);
+  if (clipped.length() > 16) clipped = clipped.substring(0, 16);
+  uint8_t padLeft = (16 - clipped.length()) / 2;
+  String fullLine = "";
+  for (uint8_t i = 0; i < padLeft; i++) fullLine += ' ';
+  fullLine += clipped;
+  while (fullLine.length() < 16) fullLine += ' ';
+  lcdPtr->setCursor(0, row);
+  lcdPtr->print(fullLine);
 }
 
 void showWelcomeScreen() {
@@ -1013,7 +1043,7 @@ void setup() {
 
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
   Wire.setClock(50000);
-  Wire.setTimeOut(50);
+  Wire.setTimeOut(100);
 
   uint8_t lcdAddr = 0x27;
   bool found0x27 = false;
@@ -1049,8 +1079,15 @@ void setup() {
   Serial.printf("[LCD] Menggunakan alamat I2C: 0x%02X\n", lcdAddr);
 
   lcdPtr = new LiquidCrystal_I2C(lcdAddr, 16, 2);
-  lcdPtr->begin(16, 2);
+  delay(100);
+  lcdPtr->init();
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  Wire.setClock(50000);
+  Wire.setTimeOut(100);
+  delay(100);
   lcdPtr->backlight();
+  lcdPtr->clear();
+  delay(100);
 
   showWelcomeScreen();
 
@@ -1066,6 +1103,7 @@ void setup() {
   initMicroSd();
 
   connectWiFi();
+  resyncLcd();
   initMqtt();
 
   readTemperatureSensor();
@@ -1075,6 +1113,7 @@ void setup() {
   lastSensorReadMs = millis();
   lastLcdSwitchMs  = millis();
   lastTelemetryMs  = millis();
+  lastLcdResyncMs  = millis();
 }
 
 void loop() {
@@ -1117,6 +1156,12 @@ void loop() {
     lastLcdSwitchMs = now;
     lcdPage = (lcdPage + 1) % 3;
     renderLcdPage();
+  }
+
+  // 4b. Auto-resync LCD setiap 30 detik untuk mencegah glitch 4-bit akibat lonjakan arus Wi-Fi
+  if (now - lastLcdResyncMs >= LCD_RESYNC_INTERVAL_MS) {
+    lastLcdResyncMs = now;
+    resyncLcd();
   }
 
   // 5. Setiap 5 detik: catat ke MicroSD & kirim via MQTT QoS 1 / HTTPS atau antre ke /queue.jsonl

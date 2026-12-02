@@ -177,7 +177,7 @@ export const MarineWeatherBar: React.FC<MarineWeatherBarProps> = ({
     }
   }, []);
 
-  // Accelerated browser geolocation trigger (< 500 ms using network triangulation)
+  // Manual user-gesture geolocation trigger (fast cell/Wi-Fi first, optional high-accuracy background refresh)
   const requestLocation = useCallback(() => {
     if (typeof window === 'undefined') return;
 
@@ -194,39 +194,48 @@ export const MarineWeatherBar: React.FC<MarineWeatherBarProps> = ({
     }
 
     setGeoStatus('requesting');
+    setGeoErrorMessage('');
     setIsLocating(true);
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const { latitude, longitude } = pos.coords;
         fetchWeatherForCoords(latitude, longitude);
+
+        // Optional background high-accuracy refinement (silent on failure)
+        navigator.geolocation.getCurrentPosition(
+          (hiPos) => {
+            fetchWeatherForCoords(hiPos.coords.latitude, hiPos.coords.longitude);
+          },
+          () => {},
+          { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+        );
       },
       (err) => {
         setIsLocating(false);
-        setGeoStatus('prompt');
         if (err.code === 1) {
           // PERMISSION_DENIED
-          setGeoErrorMessage('Izin lokasi belum diberikan.');
+          setGeoStatus('denied');
+          setGeoErrorMessage(
+            'Izin lokasi ditolak. Klik ikon gembok / pengaturan situs di bilah URL Chrome lalu aktifkan Lokasi.'
+          );
         } else if (err.code === 2) {
           // POSITION_UNAVAILABLE
-          setGeoErrorMessage('Sinyal lokasi GPS perangkat tidak tersedia.');
+          setGeoStatus('prompt');
+          setGeoErrorMessage('Sinyal lokasi perangkat belum tersedia. Pastikan GPS/lokasi HP aktif.');
         } else {
           // TIMEOUT
-          setGeoErrorMessage('Batas waktu izin lokasi tercapai.');
+          setGeoStatus('prompt');
+          setGeoErrorMessage('Waktu permintaan lokasi habis. Tekan tombol untuk mencoba lagi.');
         }
       },
       {
-        enableHighAccuracy: false, // Fast network triangulation, avoids satellite lock delays
-        timeout: 5000,             // Max 5s wait time
-        maximumAge: 300000,        // Accept cached position within 5 minutes
+        enableHighAccuracy: false, // Fast cell/Wi-Fi lock on mobile
+        timeout: 15000,            // 15s wait time
+        maximumAge: 60000,         // Accept cached position within 60s
       }
     );
   }, [fetchWeatherForCoords]);
-
-  // Request location on mount
-  useEffect(() => {
-    requestLocation();
-  }, [requestLocation]);
 
   // Periodic weather refresh if coordinates already granted
   useEffect(() => {

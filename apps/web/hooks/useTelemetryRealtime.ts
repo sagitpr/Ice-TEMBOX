@@ -3,9 +3,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { getSupabaseClient } from '../modules/supabase/supabaseClient';
 import { runColdChainML, type AnomalyType } from '../modules/analytics/coldChainML.service';
+import { useTemboxRealtime } from './useTemboxRealtime';
 
 export interface TelemetryLogItem {
   id?: number | string;
+  msg_id?: string | null;
   temperature_c: number;
   humidity_pct?: number | null;
   battery_pct?: number | null;
@@ -102,6 +104,8 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
 
   // Process incoming telemetry data point
   const processTelemetryPoint = useCallback((point: {
+    id?: number | string;
+    msg_id?: string | null;
     temperature_c: number;
     signal_rssi?: number | null;
     ping_ms?: number | null;
@@ -148,26 +152,39 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
     const seconds = String(recDate.getSeconds()).padStart(2, '0');
     setLastUpdate(`${hours}.${minutes}.${seconds} WIB`);
     setLastUpdateDate('Hari ini, ' + recDate.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }));
-    setRtcStatus('RTC DS3231 Aktif');
+    setRtcStatus('RTC DS1302 Aktif');
+
+    const normalizedRecordedAt = point.recorded_at || recDate.toISOString();
 
     setTelemetryLogs((prev) => {
-      const exists = prev.some((p) => p.recorded_at === point.recorded_at && p.temperature_c === temp);
+      const exists = prev.some((p) => {
+        if (point.msg_id && p.msg_id) {
+          return p.msg_id === point.msg_id;
+        }
+        return p.recorded_at === normalizedRecordedAt;
+      });
       if (exists) return prev;
-      const updated = [
+
+      const merged: TelemetryLogItem[] = [
         {
+          id: point.id,
+          msg_id: point.msg_id ?? null,
           temperature_c: temp,
           signal_rssi: point.signal_rssi ?? null,
           ping_ms: point.ping_ms ?? null,
           sd_status: point.sd_status ?? 'OK',
-          recorded_at: point.recorded_at || new Date().toISOString(),
+          recorded_at: normalizedRecordedAt,
         },
         ...prev,
-      ].slice(0, 40);
-      return updated;
+      ];
+
+      // Sort chronologically (newest first) so SD-synced historical points fill gaps in order
+      merged.sort((a, b) => new Date(b.recorded_at).getTime() - new Date(a.recorded_at).getTime());
+      return merged.slice(0, 60);
     });
   }, []);
 
-  // 1-second watchdog checking for connection loss after 30 seconds
+  // 1-second watchdog checking for connection loss after 20 seconds
   useEffect(() => {
     const checkWatchdog = () => {
       if (!selectedDeviceCode) {
@@ -183,7 +200,7 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
       }
 
       const diffSec = Math.floor((Date.now() - lastSeenRef.current) / 1000);
-      if (diffSec <= 30) {
+      if (diffSec <= 20) {
         setSystemConnected(true);
         setConnectionStatusText('Terkoneksi');
       } else {
@@ -272,11 +289,14 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
               last_seen_at?: string;
             };
             if (dev && (!dev.device_code || dev.device_code === selectedDeviceCode || dev.serial_number === selectedDeviceCode)) {
-              if (dev.status) {
-                setSystemConnected(dev.status === 'online');
-                if (dev.status === 'online') {
-                  setConnectionStatusText('Terkoneksi');
-                }
+              if (dev.status === 'offline') {
+                setSystemConnected(false);
+                setConnectionStatusText('Terputus');
+                return;
+              }
+              if (dev.status === 'online') {
+                setSystemConnected(true);
+                setConnectionStatusText('Terkoneksi');
               }
               if (typeof dev.last_temperature_c === 'number') {
                 processTelemetryPoint({
@@ -301,27 +321,40 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
     };
   }, [selectedDeviceCode, processTelemetryPoint]);
 
-  // Test Ping function measuring true client-to-server latency
+  const { sendMqttPing } = useTemboxRealtime(selectedDeviceCode, {
+    onTelemetry: processTelemetryPoint,
+    onStatusChange: (online, rssi) => {
+      setSystemConnected(online);
+      setConnectionStatusText(online ? 'Terkoneksi' : 'Terputus');
+      if (typeof rssi === 'number') setSignalRssi(rssi);
+    },
+    onLatencyUpdate: (rttMs) => {
+      setPingMs(rttMs);
+    },
+    onReconnect: () => {
+      refreshTelemetry();
+    },
+  });
+
+  // Test Ping function measuring true MQTT pong RTT or server latency fallback
   const testPing = useCallback(async (): Promise<number> => {
+    sendMqttPing();
     const start = performance.now();
     try {
       const res = await fetch('/api/ping', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientTime: Date.now() }),
+        body: JSON.stringify({ clientTime: Date.now(), deviceCode: selectedDeviceCode }),
       });
+      if (!res.ok) throw new Error('ping failed');
       const latency = Math.round(performance.now() - start);
-      setPingMs(latency);
-      setSystemConnected(true);
-      setConnectionStatusText('Terkoneksi');
-      lastSeenRef.current = Date.now();
+      setPingMs((prev) => prev ?? latency);
       return latency;
     } catch {
       const fallback = Math.round(performance.now() - start);
-      setPingMs(fallback);
       return fallback;
     }
-  }, []);
+  }, [sendMqttPing, selectedDeviceCode]);
 
   // Compute DS18B20 analytics & Thermal Decay ML Prediction from log buffer
   let minTempStr = '--';

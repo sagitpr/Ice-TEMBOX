@@ -148,7 +148,65 @@ export async function POST(request: Request) {
         }
       }
 
-      // 3. Authenticated: Insert telemetry log
+      // Handle MQTT LWT status topic (tembox/<device_id>/status)
+      if (topic.endsWith('/status') || typeof payload.online === 'boolean') {
+        const isOnline = Boolean(payload.online);
+        const nowIso = new Date().toISOString();
+        await admin
+          .from('devices')
+          .update({
+            status: isOnline ? 'online' : 'offline',
+            connection_status: isOnline ? 'online' : 'offline',
+            ...(isOnline ? { last_seen_at: nowIso } : {}),
+          })
+          .eq('id', deviceRecord.id);
+
+        return NextResponse.json({
+          success: true,
+          event: 'lwt_status',
+          online: isOnline,
+          device: serialNumber,
+        });
+      }
+
+      // Handle MQTT pong latency topic (tembox/<device_id>/pong)
+      if (topic.endsWith('/pong')) {
+        const nowIso = new Date().toISOString();
+        await admin
+          .from('devices')
+          .update({
+            status: 'online',
+            connection_status: 'online',
+            last_seen_at: nowIso,
+          })
+          .eq('id', deviceRecord.id);
+
+        return NextResponse.json({
+          success: true,
+          event: 'pong',
+          req_id: payload.req_id || null,
+          device: serialNumber,
+        });
+      }
+
+      // 3. Authenticated: Deduplicate by recorded_at / msg_id & Insert telemetry log
+      const { data: existingLog } = await admin
+        .from('telemetry_logs')
+        .select('id')
+        .eq('device_id', deviceRecord.id)
+        .eq('recorded_at', recordedAt)
+        .limit(1)
+        .maybeSingle();
+
+      if (existingLog) {
+        return NextResponse.json({
+          success: true,
+          deduplicated: true,
+          device: serialNumber,
+          recorded_at: recordedAt,
+        });
+      }
+
       const { data: inserted, error: logErr } = await admin
         .from('telemetry_logs')
         .insert({

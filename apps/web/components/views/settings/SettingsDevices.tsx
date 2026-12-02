@@ -67,21 +67,18 @@ export const SettingsDevices: React.FC<SettingsDevicesProps> = ({
                       </span>
                       <span
                         style={{
-                          fontSize: '11px',
-                          fontWeight: 600,
-                          padding: '2px 8px',
-                          borderRadius: '6px',
-                          background: '#E0F2FE',
-                          color: '#0369A1',
+                          fontSize: '12.5px',
+                          fontWeight: 500,
+                          color: '#64748B',
                         }}
                       >
-                        {device.placement}
+                        &bull; {device.placement}
                       </span>
                     </div>
                     <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
                       <span className={`status-dot ${isOnline ? 'online' : 'offline'}`} />{' '}
-                      {isOnline ? 'Terkoneksi' : 'Belum Terhubung'} &bull; {device.serialNumber || device.ipOrSerial}
-                      {device.lastPingMs !== null ? ` • ${device.lastPingMs} ms` : ''}
+                      {isOnline ? 'Terkoneksi' : 'Terputus'} &bull; {device.serialNumber || device.ipOrSerial}
+                      {isOnline && typeof device.lastPingMs === 'number' ? ` • ${device.lastPingMs} ms` : ' • -- ms'}
                     </div>
                   </div>
                 </div>

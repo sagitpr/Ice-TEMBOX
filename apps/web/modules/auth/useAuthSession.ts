@@ -148,7 +148,11 @@ export function useAuthSession() {
         }
       } catch {
         if (active) {
-          setUser(null);
+          // Preserve cached localStorage session on transient network errors (e.g. mobile tab wake-up)
+          const cached = getStoredAuthSession();
+          if (cached) {
+            setUser(cached);
+          }
         }
       } finally {
         if (active) {
@@ -159,8 +163,16 @@ export function useAuthSession() {
 
     verifySession();
 
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        verifySession();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 

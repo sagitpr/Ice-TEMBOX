@@ -63,13 +63,34 @@ export async function GET(request: Request) {
       );
     }
 
+    // Fetch latest ping_ms per device from telemetry_logs
+    const deviceIds = (devices || []).map((d) => d.id);
+    const latestPingMap = new Map<string, number>();
+    if (deviceIds.length > 0) {
+      const { data: recentLogs } = await admin
+        .from('telemetry_logs')
+        .select('device_id, ping_ms, recorded_at')
+        .in('device_id', deviceIds)
+        .not('ping_ms', 'is', null)
+        .order('recorded_at', { ascending: false })
+        .limit(50);
+
+      for (const row of recentLogs || []) {
+        if (row.device_id && typeof row.ping_ms === 'number' && !latestPingMap.has(row.device_id)) {
+          latestPingMap.set(row.device_id, row.ping_ms);
+        }
+      }
+    }
+
     // Sanitize output: ensure NO token or hash field is present
     const sanitized = (devices || []).map((dev) => {
-      // Honest connection check: online ONLY if last_seen_at is less than 30s ago
+      // Honest connection check: online ONLY if status !== 'offline' AND last_seen_at is less than 30s ago
       const isRecentlySeen = dev.last_seen_at
         ? (Date.now() - new Date(dev.last_seen_at).getTime() < 30000)
         : false;
-      const honestStatus: 'online' | 'offline' = isRecentlySeen ? 'online' : 'offline';
+      const honestStatus: 'online' | 'offline' =
+        dev.status !== 'offline' && isRecentlySeen ? 'online' : 'offline';
+      const realPingMs = honestStatus === 'online' ? (latestPingMap.get(dev.id) ?? null) : null;
 
       return {
         id: dev.id,
@@ -93,6 +114,7 @@ export async function GET(request: Request) {
         mqttTopicTelemetry: `tembox/${dev.serial_number || dev.device_code}/telemetry`,
         mqttTopicCmd: `tembox/${dev.serial_number || dev.device_code}/cmd`,
         lastTemperatureC: dev.last_temperature_c ? Number(dev.last_temperature_c) : null,
+        lastPingMs: realPingMs,
         lastSeenAt: dev.last_seen_at || null,
         lastSyncAt: dev.last_seen_at ? new Date(dev.last_seen_at).toLocaleString('id-ID') : 'Belum pernah terhubung',
       };
@@ -168,8 +190,8 @@ export async function POST(request: Request) {
           warn_threshold: 2.0,
           crit_threshold: 4.0,
           buzzer_enabled: true,
-          status: 'online',
-          connection_status: 'online',
+          status: 'offline',
+          connection_status: 'offline',
         })
         .select('id')
         .single();

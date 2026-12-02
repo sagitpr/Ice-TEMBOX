@@ -26,13 +26,9 @@ export const SettingsStatusBanner: React.FC<SettingsStatusBannerProps> = ({ devi
       </div>
       <span
         style={{
-          fontSize: '11px',
-          fontWeight: 700,
-          padding: '3px 10px',
-          borderRadius: '9999px',
-          background: deviceCount > 0 ? '#F0FDF4' : '#F1F5F9',
-          color: deviceCount > 0 ? '#16A34A' : '#64748B',
-          border: `1px solid ${deviceCount > 0 ? '#DCFCE7' : '#E2E8F0'}`,
+          fontSize: '13px',
+          fontWeight: 600,
+          color: deviceCount > 0 ? '#0F172A' : '#64748B',
         }}
       >
         {deviceCount} Perangkat Terdaftar

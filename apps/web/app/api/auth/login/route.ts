@@ -131,13 +131,14 @@ export async function POST(request: Request) {
     // 5. Reset Rate Limit on Successful Password Match
     resetLoginAttempts(rateLimitKey);
 
-    // 6. Issue Cryptographic HS256 JWT (30 days if "Ingat saya", else 24 hours)
+    // 6. Issue Cryptographic HS256 JWT (30 days if "Ingat saya", else 7 days persistent)
+    const maxAgeSec = rememberMe ? 30 * 24 * 60 * 60 : 7 * 24 * 60 * 60;
     const token = await signUserJwt({
       sub: profile.id,
       email: profile.email,
       name: profile.full_name,
       role: profile.role || 'user',
-      expiresIn: rememberMe ? '30d' : '24h',
+      expiresIn: rememberMe ? '30d' : '7d',
     });
 
     const response = NextResponse.json({
@@ -152,14 +153,13 @@ export async function POST(request: Request) {
       },
     });
 
-    // 7. Set HTTP-Only, Secure, SameSite=Lax Cookie
-    // When rememberMe is true, persist for 30 days; otherwise set a browser session cookie
+    // 7. Set HTTP-Only, Secure, SameSite=Lax Persistent Cookie (min 7-30 days)
     response.cookies.set('tembox_auth_token', token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      ...(rememberMe ? { maxAge: 30 * 24 * 60 * 60 } : {}),
+      maxAge: maxAgeSec,
     });
 
     return response;
