@@ -226,6 +226,7 @@ export default function DashboardPage() {
                 onViewAllNotif={() => handleSelectTab('notifikasi')}
                 telemetryLogs={telemetry.telemetryLogs}
                 notifications={notifications}
+                selectedDeviceCode={telemetry.selectedDeviceCode}
               />
             </section>
           )}

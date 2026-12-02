@@ -138,8 +138,6 @@ unsigned long lastBuzzerToggleMs = 0;
 unsigned long lastPinRotateMs  = 0;
 unsigned long lastWifiReconnectMs = 0;
 unsigned long lastSdRetryMs    = 0;
-unsigned long lastLcdResyncMs  = 0;
-constexpr unsigned long LCD_RESYNC_INTERVAL_MS = 30000; // 30 detik auto-resync LCD
 const unsigned long PIN_ROTATE_INTERVAL_MS = 300000; // 5 menit (300.000 ms)
 constexpr unsigned long RECONNECT_RETRY_INTERVAL_MS = 30000; // 30 detik
 unsigned long bootPressStartMs = 0;
@@ -929,15 +927,11 @@ String sanitizeAsciiLcd(const String& text) {
 
 void printLcdLine(uint8_t row, const String& text) {
   if (!lcdPtr) return;
-  String line = sanitizeAsciiLcd(text);
-  if (line.length() > 16) {
-    line = line.substring(0, 16);
-  }
-  while (line.length() < 16) {
-    line += ' ';
-  }
+  String clean = sanitizeAsciiLcd(text);
+  char buf[17];
+  snprintf(buf, sizeof(buf), "%-16.16s", clean.c_str());
   lcdPtr->setCursor(0, row);
-  lcdPtr->print(line);
+  lcdPtr->print(buf);
 }
 
 void renderLcdPage() {
@@ -958,7 +952,7 @@ void renderLcdPage() {
       ? ("TERHUBUNG " + netStr)
       : ("PIN:" + pairingPin + " " + netStr);
     printLcdLine(1, line2);
-  } else {
+  } else if (lcdPage == 2) {
     char batLine1[17];
     snprintf(batLine1, sizeof(batLine1), "BAT:%.2fV %d%%", batteryVoltage, batteryPercent);
     printLcdLine(0, String(batLine1));
@@ -970,14 +964,26 @@ void renderLcdPage() {
         : "CHG:NORM";
     String sdStr = sdReady ? "SD:OK" : "SD:ERR";
     printLcdLine(1, chgStr + " " + sdStr);
+  } else {
+    RtcDateTime dt = rtc.GetDateTime();
+    if (dt.Year() < 2025) {
+      unsigned long totalSec = millis() / 1000UL;
+      unsigned long hrs = totalSec / 3600UL;
+      unsigned long mins = (totalSec % 3600UL) / 60UL;
+      unsigned long secs = totalSec % 60UL;
+      char upBuf[17];
+      snprintf(upBuf, sizeof(upBuf), "UPTIME: %02lu:%02lu:%02lu", hrs, mins, secs);
+      printLcdLine(0, "RTC BELUM SET");
+      printLcdLine(1, String(upBuf));
+    } else {
+      char timeBuf[17];
+      char dateBuf[17];
+      snprintf(timeBuf, sizeof(timeBuf), "JAM: %02u:%02u:%02u", dt.Hour(), dt.Minute(), dt.Second());
+      snprintf(dateBuf, sizeof(dateBuf), "TGL: %02u/%02u/%04u", dt.Day(), dt.Month(), dt.Year());
+      printLcdLine(0, String(timeBuf));
+      printLcdLine(1, String(dateBuf));
+    }
   }
-}
-
-void resyncLcd() {
-  if (!lcdPtr) return;
-  lcdPtr->begin(16, 2);
-  lcdPtr->backlight();
-  renderLcdPage();
 }
 
 // ============================================================================
@@ -1042,7 +1048,7 @@ void setup() {
   pinMode(PIN_BAT_ADC, INPUT);
 
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
-  Wire.setClock(50000);
+  Wire.setClock(25000);
   Wire.setTimeOut(100);
 
   uint8_t lcdAddr = 0x27;
@@ -1079,15 +1085,14 @@ void setup() {
   Serial.printf("[LCD] Menggunakan alamat I2C: 0x%02X\n", lcdAddr);
 
   lcdPtr = new LiquidCrystal_I2C(lcdAddr, 16, 2);
-  delay(100);
+  delay(150);
   lcdPtr->init();
-  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
-  Wire.setClock(50000);
+  delay(150);
+  Wire.setClock(25000);
   Wire.setTimeOut(100);
-  delay(100);
   lcdPtr->backlight();
   lcdPtr->clear();
-  delay(100);
+  delay(150);
 
   showWelcomeScreen();
 
@@ -1103,7 +1108,6 @@ void setup() {
   initMicroSd();
 
   connectWiFi();
-  resyncLcd();
   initMqtt();
 
   readTemperatureSensor();
@@ -1113,7 +1117,6 @@ void setup() {
   lastSensorReadMs = millis();
   lastLcdSwitchMs  = millis();
   lastTelemetryMs  = millis();
-  lastLcdResyncMs  = millis();
 }
 
 void loop() {
@@ -1151,17 +1154,11 @@ void loop() {
     readBatterySensor();
   }
 
-  // 4. Pergantian layar LCD 16x2 setiap 4 detik tanpa delay() blocking (3 halaman)
+  // 4. Pergantian layar LCD 16x2 setiap 4 detik tanpa delay() blocking (4 halaman)
   if (now - lastLcdSwitchMs >= LCD_SWITCH_INTERVAL_MS) {
     lastLcdSwitchMs = now;
-    lcdPage = (lcdPage + 1) % 3;
+    lcdPage = (lcdPage + 1) % 4;
     renderLcdPage();
-  }
-
-  // 4b. Auto-resync LCD setiap 30 detik untuk mencegah glitch 4-bit akibat lonjakan arus Wi-Fi
-  if (now - lastLcdResyncMs >= LCD_RESYNC_INTERVAL_MS) {
-    lastLcdResyncMs = now;
-    resyncLcd();
   }
 
   // 5. Setiap 5 detik: catat ke MicroSD & kirim via MQTT QoS 1 / HTTPS atau antre ke /queue.jsonl

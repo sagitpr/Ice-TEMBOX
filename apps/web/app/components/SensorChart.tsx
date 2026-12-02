@@ -23,20 +23,26 @@ export interface TelemetryChartPoint {
   ping_ms?: number | null;
 }
 
+type RangeKey = 'today' | 'yesterday' | '24h' | '7d' | '30d';
+
 interface SensorChartProps {
   onViewAllNotif?: () => void;
   telemetryLogs?: TelemetryLogItem[] | TelemetryChartPoint[];
   notifications?: HeaderNotificationItem[];
+  selectedDeviceCode?: string | null;
 }
 
 export const SensorChart: React.FC<SensorChartProps> = ({
   onViewAllNotif,
   telemetryLogs = [],
   notifications = [],
+  selectedDeviceCode = null,
 }) => {
   const [filterOpen, setFilterOpen] = useState(false);
-  const [selectedRange, setSelectedRange] = useState<'today' | '24h' | '7d' | '30d'>('today');
+  const [selectedRange, setSelectedRange] = useState<RangeKey>('today');
   const [selectedLabel, setSelectedLabel] = useState('Hari ini');
+  const [rangeLogs, setRangeLogs] = useState<TelemetryChartPoint[] | null>(null);
+  const [loadingRange, setLoadingRange] = useState(false);
 
   const filterRef = useRef<HTMLDivElement>(null);
 
@@ -50,20 +56,94 @@ export const SensorChart: React.FC<SensorChartProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const ranges: { id: 'today' | '24h' | '7d' | '30d'; label: string }[] = [
+  const ranges: { id: RangeKey; label: string }[] = [
     { id: 'today', label: 'Hari ini' },
+    { id: 'yesterday', label: 'Kemarin' },
     { id: '24h', label: '24 Jam Terakhir' },
-    { id: '7d', label: 'Seminggu Terakhir' },
+    { id: '7d', label: '7 Hari Terakhir' },
     { id: '30d', label: '30 Hari Terakhir' },
   ];
 
-  const handleSelectRange = (range: 'today' | '24h' | '7d' | '30d', label: string) => {
+  // Fetch filtered telemetry from API whenever range or device changes
+  useEffect(() => {
+    if (!selectedDeviceCode) {
+      setRangeLogs(null);
+      return;
+    }
+
+    let active = true;
+    setLoadingRange(true);
+    fetch(
+      `/api/telemetry?device_code=${encodeURIComponent(selectedDeviceCode)}&range=${selectedRange}&limit=120`,
+      { cache: 'no-store' }
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active) return;
+        if (data && Array.isArray(data.logs)) {
+          setRangeLogs(data.logs);
+        } else {
+          setRangeLogs([]);
+        }
+      })
+      .catch(() => {
+        if (active) setRangeLogs(null);
+      })
+      .finally(() => {
+        if (active) setLoadingRange(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedRange, selectedDeviceCode]);
+
+  const handleSelectRange = (range: RangeKey, label: string) => {
     setSelectedRange(range);
     setSelectedLabel(label);
     setFilterOpen(false);
   };
 
-  const chartPoints = telemetryLogs && telemetryLogs.length > 0 ? telemetryLogs.slice(0, 16).reverse() : [];
+  // Combine fetched range logs with live stream (for today / 24h / 7d / 30d)
+  const rawPoints: TelemetryChartPoint[] = (() => {
+    const base = rangeLogs !== null ? rangeLogs : (selectedRange === 'today' ? telemetryLogs : []);
+    if (selectedRange === 'yesterday') {
+      return [...base].sort(
+        (a, b) => new Date(a.recorded_at || 0).getTime() - new Date(b.recorded_at || 0).getTime()
+      );
+    }
+
+    const nowMs = Date.now();
+    const startOfTodayMs = new Date().setHours(0, 0, 0, 0);
+    const minMs =
+      selectedRange === 'today'
+        ? startOfTodayMs
+        : selectedRange === '24h'
+          ? nowMs - 24 * 60 * 60 * 1000
+          : selectedRange === '7d'
+            ? nowMs - 7 * 24 * 60 * 60 * 1000
+            : nowMs - 30 * 24 * 60 * 60 * 1000;
+
+    const mergedMap = new Map<string, TelemetryChartPoint>();
+    for (const item of base) {
+      if (item.recorded_at) mergedMap.set(item.recorded_at, item);
+    }
+    for (const live of telemetryLogs) {
+      if (live.recorded_at && new Date(live.recorded_at).getTime() >= minMs) {
+        mergedMap.set(live.recorded_at, live);
+      }
+    }
+
+    return Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(a.recorded_at || 0).getTime() - new Date(b.recorded_at || 0).getTime()
+    );
+  })();
+
+  // Downsample evenly to max 24 points so chart remains crisp
+  const chartPoints =
+    rawPoints.length <= 24
+      ? rawPoints
+      : rawPoints.filter((_, idx) => idx === 0 || idx === rawPoints.length - 1 || idx % Math.ceil(rawPoints.length / 24) === 0);
   const hasData = chartPoints.length > 1;
 
   // Build SVG path
@@ -89,7 +169,12 @@ export const SensorChart: React.FC<SensorChartProps> = ({
       const y = svgHeight - paddingY - normalizedY * (svgHeight - paddingY * 2);
 
       const d = p.recorded_at ? new Date(p.recorded_at) : new Date();
-      const timeStr = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false });
+      const timeStr =
+        selectedRange === '7d' || selectedRange === '30d'
+          ? d.toLocaleDateString('id-ID', { day: '2-digit', month: '2-digit' }) +
+            ' ' +
+            d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false })
+          : d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false });
       coordinatePoints.push({ x, y, temp, time: timeStr });
     });
 
@@ -175,9 +260,11 @@ export const SensorChart: React.FC<SensorChartProps> = ({
                 {/* Data Points */}
                 {coordinatePoints.map((pt, idx) => (
                   <g key={idx}>
-                    <circle cx={pt.x} cy={pt.y} r="3.5" fill="#FFFFFF" stroke="#0284C7" strokeWidth="2" />
+                    <circle cx={pt.x} cy={pt.y} r="3.5" fill="#FFFFFF" stroke="#0284C7" strokeWidth="2">
+                      <title>{`${pt.temp.toFixed(1)}°C (${pt.time})`}</title>
+                    </circle>
                     {/* Timestamp label at bottom for selected points */}
-                    {idx % 3 === 0 && (
+                    {(idx % Math.max(1, Math.floor(coordinatePoints.length / 5)) === 0 || idx === coordinatePoints.length - 1) && (
                       <text x={pt.x} y={svgHeight - 10} fontSize="10" fill="#94A3B8" textAnchor="middle">
                         {pt.time}
                       </text>
@@ -191,9 +278,13 @@ export const SensorChart: React.FC<SensorChartProps> = ({
               <div className="empty-state-icon">
                 <TrendingUp size={24} />
               </div>
-              <h3 className="empty-state-title">Belum ada data suhu</h3>
+              <h3 className="empty-state-title">
+                {loadingRange ? 'Memuat data grafik...' : `Belum ada data suhu (${selectedLabel})`}
+              </h3>
               <p className="empty-state-desc">
-                Menunggu data telemetri dari sensor palka kapal melalui server real-time...
+                {loadingRange
+                  ? `Mengambil riwayat suhu palka untuk rentang ${selectedLabel}...`
+                  : `Belum ada rekaman suhu pada rentang waktu ${selectedLabel}.`}
               </p>
             </div>
           )}

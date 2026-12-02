@@ -473,8 +473,33 @@ export async function GET(request: Request) {
     }
 
     const { searchParams } = new URL(request.url);
-    const limit = Math.min(100, Math.max(5, Number(searchParams.get('limit') || 30)));
+    const range = searchParams.get('range') || '';
+    const defaultLimit = range ? 120 : 30;
+    const limit = Math.min(500, Math.max(5, Number(searchParams.get('limit') || defaultLimit)));
     const deviceCode = searchParams.get('device_code') || '';
+
+    // Compute time-range boundaries in WIB (UTC+7)
+    const nowMs = Date.now();
+    const wibOffsetMs = 7 * 60 * 60 * 1000;
+    const wibNow = new Date(nowMs + wibOffsetMs);
+    const startOfTodayWibMs =
+      Date.UTC(wibNow.getUTCFullYear(), wibNow.getUTCMonth(), wibNow.getUTCDate()) - wibOffsetMs;
+
+    let fromIso: string | null = null;
+    let toIso: string | null = null;
+
+    if (range === 'today') {
+      fromIso = new Date(startOfTodayWibMs).toISOString();
+    } else if (range === 'yesterday') {
+      fromIso = new Date(startOfTodayWibMs - 24 * 60 * 60 * 1000).toISOString();
+      toIso = new Date(startOfTodayWibMs).toISOString();
+    } else if (range === '24h') {
+      fromIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
+    } else if (range === '7d') {
+      fromIso = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
+    } else if (range === '30d') {
+      fromIso = new Date(nowMs - 30 * 24 * 60 * 60 * 1000).toISOString();
+    }
 
     const hasSupabase = Boolean(
       process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
@@ -497,10 +522,19 @@ export async function GET(request: Request) {
         const { data: device } = await devQuery.maybeSingle();
 
         if (device) {
-          const { data: logs } = await admin
+          let logsQuery = admin
             .from('telemetry_logs')
             .select('*')
-            .eq('device_id', device.id)
+            .eq('device_id', device.id);
+
+          if (fromIso) {
+            logsQuery = logsQuery.gte('recorded_at', fromIso);
+          }
+          if (toIso) {
+            logsQuery = logsQuery.lt('recorded_at', toIso);
+          }
+
+          const { data: logs } = await logsQuery
             .order('recorded_at', { ascending: false })
             .limit(limit);
 
