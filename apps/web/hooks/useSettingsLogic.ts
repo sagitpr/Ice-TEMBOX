@@ -26,7 +26,7 @@ export const PALKA_OPTIONS: PalkaPlacement[] = ['Palka Kiri', 'Palka Kanan', 'Pa
 export interface ToastMessage {
   id: number;
   text: string;
-  type: 'success' | 'info' | 'warning';
+  type: 'success' | 'info' | 'warning' | 'error';
 }
 
 export function useSettingsLogic() {
@@ -78,7 +78,7 @@ export function useSettingsLogic() {
   // Toast State
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  const showToast = useCallback((text: string, type: 'success' | 'info' | 'warning' = 'success') => {
+  const showToast = useCallback((text: string, type: ToastMessage['type'] = 'success') => {
     setToast({ id: Date.now(), text, type });
   }, []);
 
@@ -235,17 +235,34 @@ export function useSettingsLogic() {
     }
   };
 
-  // Open Device Detail Modal
-  const handleOpenDetailModal = useCallback(async (deviceId: string) => {
+  // Open Device Detail Modal (matches UUID id, serialNumber, device_code, or deviceCode directly from TemboxProvider)
+  const handleOpenDetailModal = useCallback(async (targetId: string) => {
     setDetailActionFeedback('');
+    const foundInContext = devices.find((d) => {
+      const ext = d as TemboxDevice & { device_code?: string; deviceCode?: string };
+      return (
+        d.id === targetId ||
+        d.serialNumber === targetId ||
+        d.ipOrSerial === targetId ||
+        ext.device_code === targetId ||
+        ext.deviceCode === targetId
+      );
+    });
+
+    if (foundInContext) {
+      setSelectedDevice(foundInContext);
+      setDetailModalOpen(true);
+      return;
+    }
+
     try {
-      const detail = await getDeviceDetail(deviceId);
+      const detail = await getDeviceDetail(targetId);
       setSelectedDevice(detail);
       setDetailModalOpen(true);
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Gagal memuat detail perangkat.', 'warning');
+      showToast(err instanceof Error ? err.message : 'Gagal memuat detail perangkat.', 'error');
     }
-  }, [showToast]);
+  }, [devices, showToast]);
 
   // Ping Device via global TemboxProvider (syncs Settings & Dashboard)
   const handlePingDevice = async () => {

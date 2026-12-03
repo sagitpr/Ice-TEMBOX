@@ -32,8 +32,12 @@ export async function GET(request: Request) {
       });
     }
 
+    const { searchParams } = new URL(request.url);
+    const filterTarget =
+      searchParams.get('device_id')?.trim() || searchParams.get('device_code')?.trim() || '';
+
     const admin = getSupabaseAdmin();
-    const { data: devices, error } = await admin
+    let devicesQuery = admin
       .from('devices')
       .select(`
         id,
@@ -55,6 +59,14 @@ export async function GET(request: Request) {
         is_paired
       `)
       .eq('user_id', authResult.user.id);
+
+    if (filterTarget) {
+      devicesQuery = devicesQuery.or(
+        `id.eq.${filterTarget},device_code.eq.${filterTarget},serial_number.eq.${filterTarget}`
+      );
+    }
+
+    const { data: devices, error } = await devicesQuery;
 
     if (error) {
       return NextResponse.json(

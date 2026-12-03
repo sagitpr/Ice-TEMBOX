@@ -280,10 +280,25 @@ export async function addDevice(deviceData: AddDevicePayload): Promise<TemboxDev
   return { ...newDevice };
 }
 
+function matchesDeviceId(d: TemboxDevice, targetId: string): boolean {
+  const ext = d as TemboxDevice & { device_code?: string; deviceCode?: string };
+  return (
+    d.id === targetId ||
+    d.serialNumber === targetId ||
+    d.ipOrSerial === targetId ||
+    ext.device_code === targetId ||
+    ext.deviceCode === targetId
+  );
+}
+
 export async function updateHardwareConfig(payload: UpdateHardwareConfigPayload): Promise<TemboxDevice> {
-  await simulateNetworkDelay(240);
+  await simulateNetworkDelay(140);
   const store = getStore();
-  const idx = store.devices.findIndex((d) => d.id === payload.deviceId || d.serialNumber === payload.deviceId);
+  let idx = store.devices.findIndex((d) => matchesDeviceId(d, payload.deviceId));
+  if (idx === -1) {
+    await fetchDevices();
+    idx = store.devices.findIndex((d) => matchesDeviceId(d, payload.deviceId));
+  }
   if (idx === -1) {
     throw new Error(`Perangkat ${payload.deviceId} tidak ditemukan.`);
   }
@@ -319,9 +334,13 @@ export async function deleteOrDisconnectDevice(deviceId: string): Promise<void> 
 }
 
 export async function getDeviceDetail(deviceId: string): Promise<TemboxDevice> {
-  await simulateNetworkDelay(140);
+  await simulateNetworkDelay(100);
   const store = getStore();
-  const found = store.devices.find((d) => d.id === deviceId || d.serialNumber === deviceId);
+  let found = store.devices.find((d) => matchesDeviceId(d, deviceId));
+  if (!found) {
+    const fresh = await fetchDevices();
+    found = fresh.find((d) => matchesDeviceId(d, deviceId));
+  }
   if (!found) {
     throw new Error(`Perangkat ${deviceId} tidak ditemukan.`);
   }
