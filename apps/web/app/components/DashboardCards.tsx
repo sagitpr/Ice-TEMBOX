@@ -38,7 +38,8 @@ export const DashboardCards: React.FC<DashboardCardsProps> = ({
 }) => {
   const isOnline = systemConnected;
   const isAman = tempStatus === 'Aman';
-  const isWaspada = tempStatus === 'Waspada' || tempStatus === 'Bahaya';
+  const isBahaya = tempStatus === 'Bahaya';
+  const isWaspada = tempStatus === 'Waspada';
 
   return (
     <div className="metrics-row flat-metrics-row">
@@ -64,7 +65,8 @@ export const DashboardCards: React.FC<DashboardCardsProps> = ({
           className="metric-footer"
           style={{
             fontSize: '12px',
-            color: isAman ? '#059669' : isWaspada ? '#D97706' : '#64748B',
+            color: isAman ? '#16A34A' : isBahaya ? '#DC2626' : isWaspada ? '#D97706' : '#64748B',
+            fontWeight: isAman || isBahaya ? 600 : 500,
             display: 'flex',
             alignItems: 'center',
             gap: '6px',
@@ -77,7 +79,7 @@ export const DashboardCards: React.FC<DashboardCardsProps> = ({
               width: '6px',
               height: '6px',
               borderRadius: '50%',
-              backgroundColor: isAman ? '#10B981' : isWaspada ? '#F59E0B' : '#94A3B8',
+              backgroundColor: isAman ? '#16A34A' : isBahaya ? '#DC2626' : isWaspada ? '#F59E0B' : '#94A3B8',
               flexShrink: 0,
             }}
           />
@@ -135,7 +137,7 @@ export const DashboardCards: React.FC<DashboardCardsProps> = ({
           style={{
             fontSize: '26px',
             fontWeight: 800,
-            color: isOnline ? '#059669' : '#64748B',
+            color: isOnline ? '#16A34A' : systemStatus === 'Terputus' ? '#DC2626' : '#64748B',
             margin: '2px 0 6px 0',
             letterSpacing: '-0.02em',
           }}

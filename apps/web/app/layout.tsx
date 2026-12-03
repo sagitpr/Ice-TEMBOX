@@ -6,6 +6,7 @@ import path from 'node:path';
 import dynamic from 'next/dynamic';
 import PersistentBackgroundVideo from './components/PersistentBackgroundVideo';
 import { GoogleAnalytics } from './components/GoogleAnalytics';
+import { TemboxProvider } from '../context/TemboxProvider';
 import './globals.css';
 
 // Lazy load non-critical consent banner to prioritize initial paint
@@ -221,7 +222,7 @@ export default function RootLayout({
         </Suspense>
         <PersistentBackgroundVideo />
         <div style={{ position: 'relative', zIndex: 1, minHeight: '100vh' }}>
-          {children}
+          <TemboxProvider>{children}</TemboxProvider>
         </div>
         <CookieConsentBanner />
       </body>

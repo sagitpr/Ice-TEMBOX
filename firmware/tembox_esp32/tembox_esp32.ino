@@ -103,6 +103,7 @@ String mqttAlertTopic = "";
 String mqttPingTopic = "";
 String mqttPongTopic = "";
 String mqttCmdTopic = "";
+String mqttClientId = "";
 
 // ============================================================================
 // OBJEK HARDWARE & GLOBAL STATE
@@ -572,8 +573,15 @@ void initMqtt() {
     return;
   }
 
+  char cidBuf[48];
+  snprintf(cidBuf, sizeof(cidBuf), "tembox-esp32-%s-%04X",
+           deviceId.c_str(),
+           static_cast<unsigned int>((ESP.getEfuseMac() ^ esp_random()) & 0xFFFF));
+  mqttClientId = String(cidBuf);
+
   esp_mqtt_client_config_t mqttCfg = {};
   mqttCfg.broker.address.uri = MQTT_BROKER_URI;
+  mqttCfg.credentials.client_id = mqttClientId.c_str();
   if (strlen(MQTT_USERNAME) > 0) mqttCfg.credentials.username = MQTT_USERNAME;
   if (strlen(MQTT_PASSWORD) > 0) mqttCfg.credentials.authentication.password = MQTT_PASSWORD;
   mqttCfg.session.last_will.topic = mqttStatusTopic.c_str();
@@ -581,13 +589,14 @@ void initMqtt() {
   mqttCfg.session.last_will.msg_len = 16;
   mqttCfg.session.last_will.qos = 1;
   mqttCfg.session.last_will.retain = 1;
-  mqttCfg.network.reconnect_timeout_ms = 5000;
+  mqttCfg.network.reconnect_timeout_ms = 3500; // Backoff minimal >3 detik
 
   mqttClient = esp_mqtt_client_init(&mqttCfg);
   if (mqttClient) {
     esp_mqtt_client_register_event(mqttClient, MQTT_EVENT_ANY, mqttEventHandler, nullptr);
     esp_mqtt_client_start(mqttClient);
-    Serial.printf("[MQTT] Klien dimulai ke %s (LWT QoS 1, retain=true)\n", MQTT_BROKER_URI);
+    Serial.printf("[MQTT] Klien %s dimulai ke %s (LWT QoS 1, retain=true)\n",
+                  mqttClientId.c_str(), MQTT_BROKER_URI);
   }
 }
 
@@ -1113,6 +1122,27 @@ void showWelcomeScreen() {
   setRgbColor(0, 0, 0);
 }
 
+void sendLcdI2cResetNibble(uint8_t addr, uint8_t nibble) {
+  const uint8_t bl = 0x08; // Backlight bit
+  const uint8_t en = 0x04; // Enable bit
+  Wire.beginTransmission(addr);
+  Wire.write((nibble & 0xF0) | bl | en);
+  Wire.endTransmission();
+  delayMicroseconds(5);
+  Wire.beginTransmission(addr);
+  Wire.write((nibble & 0xF0) | bl);
+  Wire.endTransmission();
+}
+
+void resetHd44780OverI2c(uint8_t addr) {
+  for (int i = 0; i < 3; i++) {
+    sendLcdI2cResetNibble(addr, 0x30);
+    delay(5);
+  }
+  sendLcdI2cResetNibble(addr, 0x20);
+  delay(5);
+}
+
 // ============================================================================
 // SETUP & LOOP
 // ============================================================================
@@ -1174,6 +1204,7 @@ void setup() {
 
   lcdPtr = new LiquidCrystal_I2C(lcdAddr, 16, 2);
   delay(150);
+  resetHd44780OverI2c(lcdAddr);
   lcdPtr->init();
   delay(150);
   Wire.setClock(25000);

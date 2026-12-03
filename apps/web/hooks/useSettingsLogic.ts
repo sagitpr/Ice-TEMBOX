@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { getSupabaseClient } from '../modules/supabase/supabaseClient';
-import { useTemboxRealtime } from './useTemboxRealtime';
+import { useTemboxContext } from '../context/TemboxProvider';
 import {
   fetchDevices,
   addDevice,
@@ -31,7 +30,16 @@ export interface ToastMessage {
 }
 
 export function useSettingsLogic() {
-  const [devices, setDevices] = useState<TemboxDevice[]>([]);
+  const {
+    devices,
+    setDevices,
+    selectedDeviceCode,
+    isOnline: globalIsOnline,
+    telemetry: globalTelemetry,
+    sendMqttPing,
+    refreshDevices,
+    updateGlobalSettings,
+  } = useTemboxContext();
   const [account, setAccount] = useState<UserAccount>({
     fullName: '',
     email: '',
@@ -74,18 +82,16 @@ export function useSettingsLogic() {
     setToast({ id: Date.now(), text, type });
   }, []);
 
-  // Load initial data from centralized dashboardService
+  // Load account & notification settings on mount (devices are managed by TemboxProvider)
   useEffect(() => {
     let isMounted = true;
     const loadInitialData = async () => {
       try {
-        const [devList, acc, nSettings] = await Promise.all([
-          fetchDevices(),
+        const [acc, nSettings] = await Promise.all([
           fetchAccount(),
           fetchNotificationSettings(),
         ]);
         if (!isMounted) return;
-        setDevices(devList);
         setAccount(acc);
         setNotifSettings(nSettings);
       } catch {
@@ -94,159 +100,49 @@ export function useSettingsLogic() {
     };
     loadInitialData();
 
-    // Supabase Realtime subscription for instant device status & telemetry updates
-    let channel: ReturnType<ReturnType<typeof getSupabaseClient>['channel']> | null = null;
-    try {
-      const supabase = getSupabaseClient();
-      channel = supabase
-        .channel('tembox-settings-realtime')
-        .on(
-          'postgres_changes',
-          { event: 'UPDATE', schema: 'public', table: 'devices' },
-          (payload) => {
-            const updated = payload.new as Record<string, unknown>;
-            if (!updated?.id) return;
-            const lastSeenAt = typeof updated.last_seen_at === 'string' ? updated.last_seen_at : null;
-            const lastTemp =
-              updated.last_temperature_c !== null && updated.last_temperature_c !== undefined
-                ? Number(updated.last_temperature_c)
-                : null;
-            const isRecent = lastSeenAt ? Date.now() - new Date(lastSeenAt).getTime() < 30000 : false;
-            const nextStatus: 'online' | 'offline' = isRecent || updated.status === 'online' ? 'online' : 'offline';
-
-            setDevices((prev) =>
-              prev.map((d) =>
-                d.id === updated.id
-                  ? {
-                      ...d,
-                      status: nextStatus,
-                      lastTemperatureC: lastTemp ?? d.lastTemperatureC,
-                      lastSeenAt: lastSeenAt ?? d.lastSeenAt,
-                      lastSyncAt: lastSeenAt ? new Date(lastSeenAt).toLocaleString('id-ID') : d.lastSyncAt,
-                      isPaired: updated.is_paired !== undefined ? Boolean(updated.is_paired) : d.isPaired,
-                    }
-                  : d
-              )
-            );
-
-            setSelectedDevice((prev) =>
-              prev && prev.id === updated.id
-                ? {
-                    ...prev,
-                    status: nextStatus,
-                    lastTemperatureC: lastTemp ?? prev.lastTemperatureC,
-                    lastSeenAt: lastSeenAt ?? prev.lastSeenAt,
-                    lastSyncAt: lastSeenAt ? new Date(lastSeenAt).toLocaleString('id-ID') : prev.lastSyncAt,
-                    isPaired: updated.is_paired !== undefined ? Boolean(updated.is_paired) : prev.isPaired,
-                  }
-                : prev
-            );
-          }
-        )
-        .on(
-          'postgres_changes',
-          { event: 'INSERT', schema: 'public', table: 'telemetry_logs' },
-          (payload) => {
-            const log = payload.new as Record<string, unknown>;
-            if (!log?.device_id) return;
-            const recordedAt = typeof log.recorded_at === 'string' ? log.recorded_at : new Date().toISOString();
-            const tempC =
-              log.temperature_c !== null && log.temperature_c !== undefined
-                ? Number(log.temperature_c)
-                : null;
-
-            setDevices((prev) =>
-              prev.map((d) =>
-                d.id === log.device_id
-                  ? {
-                      ...d,
-                      status: 'online',
-                      lastTemperatureC: tempC ?? d.lastTemperatureC,
-                      lastSeenAt: recordedAt,
-                      lastSyncAt: new Date(recordedAt).toLocaleString('id-ID'),
-                    }
-                  : d
-              )
-            );
-
-            setSelectedDevice((prev) =>
-              prev && prev.id === log.device_id
-                ? {
-                    ...prev,
-                    status: 'online',
-                    lastTemperatureC: tempC ?? prev.lastTemperatureC,
-                    lastSeenAt: recordedAt,
-                    lastSyncAt: new Date(recordedAt).toLocaleString('id-ID'),
-                  }
-                : prev
-            );
-          }
-        )
-        .subscribe();
-    } catch {
-      // Realtime optional if Supabase env is not set
-    }
-
-    const handleVisibilityOrOnline = () => {
-      if (document.visibilityState === 'visible') {
-        loadInitialData();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityOrOnline);
-    window.addEventListener('online', handleVisibilityOrOnline);
-
     return () => {
       isMounted = false;
-      document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
-      window.removeEventListener('online', handleVisibilityOrOnline);
-      if (channel) {
-        try {
-          getSupabaseClient().removeChannel(channel);
-        } catch {
-          // Ignore cleanup errors
-        }
-      }
     };
   }, []);
 
-  const primaryDeviceCode = selectedDevice?.serialNumber || devices[0]?.serialNumber || null;
-  useTemboxRealtime(primaryDeviceCode, {
-    onTelemetry: (pt) => {
-      const recAt = pt.recorded_at || new Date().toISOString();
-      setDevices((prev) =>
-        prev.map((d) =>
-          d.serialNumber === primaryDeviceCode
-            ? {
-                ...d,
-                status: 'online',
-                lastTemperatureC: pt.temperature_c,
-                lastPingMs: pt.ping_ms ?? d.lastPingMs,
-                lastSeenAt: recAt,
-                lastSyncAt: new Date(recAt).toLocaleString('id-ID'),
-              }
-            : d
-        )
+  // Keep selectedDevice synced with global TemboxProvider state
+  useEffect(() => {
+    if (!selectedDevice) return;
+    const match = devices.find(
+      (d) => d.id === selectedDevice.id || d.serialNumber === selectedDevice.serialNumber
+    );
+    if (match) {
+      setSelectedDevice((prev) =>
+        prev
+          ? {
+              ...prev,
+              status:
+                match.serialNumber === selectedDeviceCode
+                  ? globalIsOnline
+                    ? 'online'
+                    : 'offline'
+                  : match.status,
+              lastTemperatureC:
+                match.serialNumber === selectedDeviceCode && globalTelemetry.temperatureC !== null
+                  ? globalTelemetry.temperatureC
+                  : match.lastTemperatureC,
+              lastPingMs:
+                match.serialNumber === selectedDeviceCode && globalTelemetry.pingMs !== null
+                  ? globalTelemetry.pingMs
+                  : match.lastPingMs,
+              lastSeenAt:
+                match.serialNumber === selectedDeviceCode && globalTelemetry.recordedAt
+                  ? globalTelemetry.recordedAt
+                  : match.lastSeenAt,
+              lastSyncAt:
+                match.serialNumber === selectedDeviceCode && globalTelemetry.recordedAt
+                  ? new Date(globalTelemetry.recordedAt).toLocaleString('id-ID')
+                  : match.lastSyncAt,
+            }
+          : prev
       );
-    },
-    onStatusChange: (online) => {
-      setDevices((prev) =>
-        prev.map((d) =>
-          d.serialNumber === primaryDeviceCode
-            ? { ...d, status: online ? 'online' : 'offline' }
-            : d
-        )
-      );
-    },
-    onLatencyUpdate: (rttMs) => {
-      setDevices((prev) =>
-        prev.map((d) =>
-          d.serialNumber === primaryDeviceCode
-            ? { ...d, lastPingMs: rttMs }
-            : d
-        )
-      );
-    },
-  });
+    }
+  }, [devices, selectedDevice?.id, selectedDeviceCode, globalIsOnline, globalTelemetry]);
 
   // Auto-hide toast with cleanup
   useEffect(() => {
@@ -351,17 +247,19 @@ export function useSettingsLogic() {
     }
   }, [showToast]);
 
-  // Ping Device Mock Action
+  // Ping Device via global TemboxProvider (syncs Settings & Dashboard)
   const handlePingDevice = async () => {
     if (!selectedDevice || pinging) return;
     setPinging(true);
     setDetailActionFeedback('');
     try {
-      const result = await pingDevice(selectedDevice.id);
-      setSelectedDevice(result.device);
-      setDevices((prev) => prev.map((d) => (d.id === result.device.id ? result.device : d)));
-      setDetailActionFeedback(`Ping berhasil: ${result.latencyMs} ms • Perangkat aktif terhubung.`);
-      showToast(`${result.device.name} merespons (${result.latencyMs} ms).`, 'success');
+      const latencyMs = await sendMqttPing();
+      setSelectedDevice((prev) => (prev ? { ...prev, lastPingMs: latencyMs } : prev));
+      setDevices((prev) =>
+        prev.map((d) => (d.id === selectedDevice.id ? { ...d, lastPingMs: latencyMs } : d))
+      );
+      setDetailActionFeedback(`Ping berhasil: ${latencyMs} ms • Perangkat aktif terhubung.`);
+      showToast(`${selectedDevice.name} merespons (${latencyMs} ms).`, 'success');
     } catch (err: unknown) {
       setDetailActionFeedback(err instanceof Error ? err.message : 'Gagal menghubungi perangkat.');
     } finally {
@@ -437,6 +335,10 @@ export function useSettingsLogic() {
     try {
       const updated = await toggleNotificationSettings(key, nextValue);
       setNotifSettings(updated);
+      updateGlobalSettings({
+        thermalAlertEnabled: updated.thermalAlertEnabled,
+        autoCloudSyncEnabled: updated.autoCloudSyncEnabled,
+      });
       const label =
         key === 'thermalAlertEnabled'
           ? 'Peringatan Anomali Suhu'
@@ -453,6 +355,12 @@ export function useSettingsLogic() {
       const updated = await updateHardwareConfig(payload);
       setSelectedDevice(updated);
       setDevices((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      updateGlobalSettings({
+        warnThreshold: payload.warnThreshold,
+        critThreshold: payload.critThreshold,
+        buzzerEnabled: payload.buzzerEnabled,
+      });
+      refreshDevices();
       fetch('/api/iot/device-command', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

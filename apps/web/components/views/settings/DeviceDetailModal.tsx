@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { getSupabaseClient } from '../../../modules/supabase/supabaseClient';
+import { useTemboxContext } from '../../../context/TemboxProvider';
 import {
   X,
   Sliders,
@@ -231,11 +232,20 @@ export const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
   };
 
   // Honest connection status: Online ONLY if last_seen_at < 30s ago
-  const isOnline = selectedDevice?.lastSeenAt
-    ? Date.now() - new Date(selectedDevice.lastSeenAt).getTime() < 30000
-    : selectedDevice?.status === 'online';
-
+  const { isOnline: globalIsOnline, selectedDeviceCode, telemetry: globalTelemetry } = useTemboxContext();
   const serialNumber = selectedDevice?.serialNumber || selectedDevice?.ipOrSerial || 'TEMBOX-01';
+  const isPrimaryGlobal = Boolean(selectedDeviceCode && serialNumber === selectedDeviceCode);
+  const isOnline = isPrimaryGlobal
+    ? globalIsOnline
+    : selectedDevice?.lastSeenAt
+      ? Date.now() - new Date(selectedDevice.lastSeenAt).getTime() < 25000
+      : selectedDevice?.status === 'online';
+  const displayTemp = isPrimaryGlobal && globalTelemetry.temperatureC !== null
+    ? globalTelemetry.temperatureC
+    : selectedDevice?.lastTemperatureC;
+  const displayLastSeen = isPrimaryGlobal && globalTelemetry.recordedAt
+    ? globalTelemetry.recordedAt
+    : selectedDevice?.lastSeenAt;
 
   return (
     <div
@@ -309,39 +319,24 @@ export const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
                   <h3 style={{ fontSize: '18px', fontWeight: 800, color: '#0F172A', margin: 0 }}>
                     {selectedDevice.name}
                   </h3>
-                  {/* Honest connection indicator */}
+                  {/* Honest connection indicator (plain bold colored text, no pill/box) */}
                   <span
                     style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      fontSize: '11px',
+                      fontSize: '12.5px',
                       fontWeight: 700,
-                      padding: '2px 8px',
-                      borderRadius: '9999px',
-                      backgroundColor: isOnline ? '#F0FDF4' : '#F1F5F9',
-                      color: isOnline ? '#16A34A' : '#64748B',
-                      border: `1px solid ${isOnline ? '#DCFCE7' : '#E2E8F0'}`,
+                      color: isOnline ? '#16A34A' : '#DC2626',
                     }}
                   >
-                    <span
-                      style={{
-                        width: '6px',
-                        height: '6px',
-                        borderRadius: '50%',
-                        backgroundColor: isOnline ? '#16A34A' : '#94A3B8',
-                      }}
-                    />
-                    {isOnline ? '• Terkoneksi' : '• Belum Terhubung'}
+                    {isOnline ? '• Terkoneksi' : '• Terputus'}
                   </span>
                 </div>
                 <span style={{ fontSize: '11.5px', color: '#64748B', fontFamily: 'monospace', display: 'block', marginTop: '2px' }}>
                   ID: {serialNumber}
-                  {selectedDevice.lastTemperatureC !== null && selectedDevice.lastTemperatureC !== undefined
-                    ? ` • Suhu: ${selectedDevice.lastTemperatureC.toFixed(1)}°C`
+                  {displayTemp !== null && displayTemp !== undefined
+                    ? ` • Suhu: ${displayTemp.toFixed(1)}°C`
                     : ''}
-                  {selectedDevice.lastSeenAt
-                    ? ` • Sync: ${new Date(selectedDevice.lastSeenAt).toLocaleTimeString('id-ID')}`
+                  {displayLastSeen
+                    ? ` • Sync: ${new Date(displayLastSeen).toLocaleTimeString('id-ID')}`
                     : ''}
                 </span>
               </div>
@@ -807,42 +802,38 @@ export const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
               {/* TAB 2: FIELD DIAGNOSTICS (VECTOR DB) */}
               {activeTab === 'diagnostics' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  {/* Status Banner */}
+                  {/* Status Banner (Clean borderless typography, no pastel boxes) */}
                   {detectedAnomalies.length > 0 ? (
-                    <div
-                      style={{
-                        backgroundColor: '#FEF2F2',
-                        border: '1px solid #FECACA',
-                        borderRadius: '8px',
-                        padding: '10px 12px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+                    <div style={{ paddingBottom: '10px', borderBottom: '1px solid #E2E8F0' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
                         <AlertTriangle size={15} color="#DC2626" />
-                        <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#991B1B' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 700, color: '#DC2626' }}>
                           Kode Error Hardware Terdeteksi
                         </span>
                       </div>
-                      {detectedAnomalies.map((anom) => (
-                        <div key={anom.errorCode} style={{ fontSize: '11.5px', color: '#B91C1C' }}>
-                          &bull; <strong>{anom.symptomTitle}</strong>: {anom.rootCause}
-                        </div>
-                      ))}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        {detectedAnomalies.map((anom) => (
+                          <div key={anom.errorCode} style={{ fontSize: '12px', lineHeight: 1.45 }}>
+                            <span style={{ fontWeight: 700, color: '#B91C1C' }}>
+                              &bull; {anom.symptomTitle}:
+                            </span>{' '}
+                            <span style={{ color: '#1E293B' }}>{anom.rootCause}</span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   ) : (
                     <div
                       style={{
-                        backgroundColor: '#F0FDF4',
-                        border: '1px solid #BBF7D0',
-                        borderRadius: '8px',
-                        padding: '10px 12px',
+                        paddingBottom: '10px',
+                        borderBottom: '1px solid #E2E8F0',
                         display: 'flex',
                         alignItems: 'center',
                         gap: '8px',
                       }}
                     >
                       <CheckCircle size={15} color="#16A34A" />
-                      <span style={{ fontSize: '12px', fontWeight: 600, color: '#166534' }}>
+                      <span style={{ fontSize: '12.5px', fontWeight: 600, color: '#16A34A' }}>
                         Semua Sistem Hardware &amp; Telemetri ({selectedDevice.name}) Berjalan Normal.
                       </span>
                     </div>
@@ -897,33 +888,36 @@ export const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
                       </button>
                     </div>
 
-                    {/* Quick Tags */}
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
+                    {/* Quick Links (Clean clickable blue text without boxes) */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
                       {[
                         { q: '-127', label: '-127°C (Probe Lepas)' },
                         { q: 'microSD', label: 'MicroSD Error' },
-                        { q: 'rtc', label: 'RTC DS3231' },
+                        { q: 'rtc', label: 'RTC DS1302' },
                         { q: 'buzzer', label: 'Buzzer Alarm' },
-                      ].map((tag) => (
-                        <button
-                          key={tag.q}
-                          type="button"
-                          onClick={() => {
-                            setDiagSearchQuery(tag.q);
-                            fetchDiagnostics(tag.q);
-                          }}
-                          style={{
-                            padding: '3px 8px',
-                            fontSize: '11px',
-                            backgroundColor: '#F1F5F9',
-                            border: '1px solid #CBD5E1',
-                            borderRadius: '4px',
-                            color: '#475569',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          {tag.label}
-                        </button>
+                      ].map((tag, idx) => (
+                        <React.Fragment key={tag.q}>
+                          {idx > 0 && <span style={{ color: '#CBD5E1', fontSize: '11px' }}>&bull;</span>}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDiagSearchQuery(tag.q);
+                              fetchDiagnostics(tag.q);
+                            }}
+                            className="hover:underline"
+                            style={{
+                              padding: 0,
+                              fontSize: '12px',
+                              fontWeight: 500,
+                              background: 'none',
+                              border: 'none',
+                              color: '#0284C7',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {tag.label}
+                          </button>
+                        </React.Fragment>
                       ))}
                     </div>
                   </div>
