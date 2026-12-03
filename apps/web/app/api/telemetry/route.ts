@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { getSupabaseAdmin } from '../../../modules/supabase/supabaseAdmin';
 import { requireServerAuth, verifyServerSession } from '../../../modules/auth/serverAuth';
 import { sendCriticalThermalAlertEmail } from '../../../modules/email/email.service';
+import { decryptDeviceSecret } from '../../../modules/auth/deviceCrypto';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -135,7 +136,10 @@ export async function POST(request: Request) {
     }
 
     // 1. Zero-Trust Authentication: HMAC-SHA256, Webhook Secret, Initial PIN Auto-Provisioning, or User Session
-    const signatureHeader = request.headers.get('x-tembox-signature') || (body.signature as string | undefined);
+    const signatureHeader =
+      request.headers.get('x-device-signature') ||
+      request.headers.get('x-tembox-signature') ||
+      (body.signature as string | undefined);
     const webhookSecretEnv = process.env.MQTT_WEBHOOK_SECRET?.trim();
     const incomingWebhookSecret = request.headers.get('x-webhook-secret') || '';
     const incomingPin = typeof body.pairing_pin === 'string'
@@ -143,19 +147,48 @@ export async function POST(request: Request) {
       : typeof body.pairing_pin === 'number'
         ? String(body.pairing_pin)
         : '';
-    const rtcTimestampHeader = request.headers.get('x-tembox-timestamp') || (body.device_timestamp as string | undefined);
+    const rtcTimestampHeader =
+      request.headers.get('x-device-timestamp') ||
+      request.headers.get('x-tembox-timestamp') ||
+      (body.device_timestamp as string | undefined);
 
     let isAuthorizedDevice = false;
     let authenticatedOwnerId: string | null = null;
     let provisionedHmacSecret: string | null = null;
     let authFailureReason = 'Unauthorized: Diperlukan signature HMAC-SHA256 perangkat atau sesi login yang sah.';
 
+    // If device is explicitly unpaired/deleted in DB, return 401 { is_paired: false } so ESP32 resets NVS
+    if (admin && (!device || device.is_paired === false)) {
+      if (signatureHeader || incomingPin) {
+        return NextResponse.json(
+          {
+            success: false,
+            is_paired: false,
+            error: 'Perangkat belum ter-pairing atau telah dihapus dari akun.',
+          },
+          { status: 401 }
+        );
+      }
+    }
+
     if (signatureHeader) {
-      const secret = deriveHmacSecret(deviceCode);
-      const computedSig = crypto.createHmac('sha256', secret).update(rawBodyText).digest('hex');
+      const decryptedSecret = decryptDeviceSecret(device?.hmac_secret_hash);
+      const candidateSecrets = [decryptedSecret, deriveHmacSecret(deviceCode)].filter(
+        (s): s is string => Boolean(s)
+      );
+
       const sigBuf = Buffer.from(signatureHeader.trim(), 'hex');
-      const compBuf = Buffer.from(computedSig, 'hex');
-      if (sigBuf.length !== compBuf.length || !crypto.timingSafeEqual(sigBuf, compBuf)) {
+      let matchedSig = false;
+      for (const secret of candidateSecrets) {
+        const computedSig = crypto.createHmac('sha256', secret).update(rawBodyText).digest('hex');
+        const compBuf = Buffer.from(computedSig, 'hex');
+        if (sigBuf.length === compBuf.length && crypto.timingSafeEqual(sigBuf, compBuf)) {
+          matchedSig = true;
+          break;
+        }
+      }
+
+      if (!matchedSig) {
         authFailureReason = 'Signature HMAC-SHA256 tidak valid atau kunci pairing tidak cocok.';
         if (admin && device) {
           await logActivityIfNotSpam({
@@ -169,7 +202,10 @@ export async function POST(request: Request) {
             status: 'Peringatan',
           });
         }
-        return NextResponse.json({ success: false, error: authFailureReason }, { status: 401 });
+        return NextResponse.json(
+          { success: false, is_paired: Boolean(device?.is_paired), error: authFailureReason },
+          { status: 401 }
+        );
       }
       isAuthorizedDevice = true;
     } else if (webhookSecretEnv && incomingWebhookSecret && incomingWebhookSecret === webhookSecretEnv) {

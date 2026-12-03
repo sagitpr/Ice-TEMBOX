@@ -27,16 +27,18 @@
 const char* DEFAULT_WIFI_SSID = "";
 const char* DEFAULT_WIFI_PASS = "";
 
-// Endpoint telemetri TEMBOX
-const char* TELEMETRY_URL = "https://www.ice-tembox.web.id/api/telemetry";
+// Endpoint telemetri & auto-provisioning TEMBOX
+const char* TELEMETRY_URL    = "https://www.ice-tembox.web.id/api/telemetry";
+const char* HANDSHAKE_URL    = "https://www.ice-tembox.web.id/api/devices/handshake";
+const char* CLAIM_STATUS_URL = "https://www.ice-tembox.web.id/api/devices/claim-status";
 
 // Konfigurasi Broker MQTT (default publik EMQX agar real-time langsung aktif)
 const char* MQTT_BROKER_URI = "mqtt://broker.emqx.io:1883";
 const char* MQTT_USERNAME   = "";
 const char* MQTT_PASSWORD   = "";
 
-// Opsional: Salin HMAC Secret dari dashboard web saat pairing jika diaktifkan
-const char* HMAC_SECRET = "55fbd6d8b9a08cc38b3583d1cf5786735dc32041382537bd120d63f196dd4054";
+// Kosongkan agar ESP32 menggunakan HMAC Secret otomatis dari NVS ("tembox_auth")
+const char* HMAC_SECRET = "";
 
 // ============================================================================
 // KONFIGURASI PIN HARDWARE (BEBAS BENTROK)
@@ -145,7 +147,11 @@ unsigned long lastPinRotateMs  = 0;
 unsigned long lastWifiReconnectMs = 0;
 unsigned long lastSdRetryMs    = 0;
 unsigned long lastLcdHardResyncMs = 0;
+unsigned long lastClaimPollMs  = 0;
+bool handshakeSent             = false;
 constexpr unsigned long LCD_HARD_RESYNC_INTERVAL_MS = 60000; // 60 detik hard resync 4-bit
+constexpr unsigned long CLAIM_POLL_INTERVAL_MS      = 4000;  // 4 detik polling claim-status
+constexpr char NVS_AUTH_NS[] = "tembox_auth";
 uint8_t activeLcdAddr = 0x27;
 const unsigned long PIN_ROTATE_INTERVAL_MS = 300000; // 5 menit (300.000 ms)
 constexpr unsigned long RECONNECT_RETRY_INTERVAL_MS = 30000; // 30 detik
@@ -231,10 +237,38 @@ void rotatePairingPinIfNeeded() {
 void setDevicePaired(bool paired) {
   if (isPaired == paired) return;
   isPaired = paired;
-  prefs.begin("tembox", false);
+  prefs.begin(NVS_AUTH_NS, false);
   prefs.putBool("is_paired", paired);
   prefs.end();
-  Serial.printf("[TEMBOX] Status pairing disimpan: %s\n", paired ? "TERKONEKSI" : "BELUM PAIRING");
+  Serial.printf("[TEMBOX] Status pairing disimpan ke NVS (%s): %s\n",
+                NVS_AUTH_NS, paired ? "TERKONEKSI" : "BELUM PAIRING");
+}
+
+void saveHmacSecretToNvs(const String& secret) {
+  savedHmacSecret = secret;
+  isPaired = true;
+  pairingPin = "PAIRED";
+  handshakeSent = false;
+  prefs.begin(NVS_AUTH_NS, false);
+  prefs.putString("hmac_secret", savedHmacSecret);
+  prefs.putBool("is_paired", true);
+  prefs.end();
+  Serial.println("[AUTH] HMAC Secret otomatis disimpan permanen ke NVS (tembox_auth).");
+}
+
+void renderLcdPage();
+
+void resetDevicePairing() {
+  savedHmacSecret = "";
+  isPaired = false;
+  handshakeSent = false;
+  prefs.begin(NVS_AUTH_NS, false);
+  prefs.remove("hmac_secret");
+  prefs.putBool("is_paired", false);
+  prefs.end();
+  generateRandomPairingPin();
+  renderLcdPage();
+  Serial.println("[AUTH] Perangkat di-unpair dari server, NVS dibersihkan & PIN baru dibuat.");
 }
 
 void initDeviceIdentity() {
@@ -244,13 +278,15 @@ void initDeviceIdentity() {
   snprintf(idBuf, sizeof(idBuf), "TBX-%06lX", static_cast<unsigned long>(macLow));
   deviceId = String(idBuf);
 
-  prefs.begin("tembox", true);
+  prefs.begin(NVS_AUTH_NS, true);
   isPaired = prefs.getBool("is_paired", false);
   savedHmacSecret = prefs.getString("hmac_secret", "");
   prefs.end();
 
   if (savedHmacSecret.length() > 0) {
     isPaired = true;
+  } else {
+    isPaired = false;
   }
 
   if (!isPaired) {
@@ -263,6 +299,75 @@ void initDeviceIdentity() {
                 deviceId.c_str(),
                 isPaired ? "TERKONEKSI" : "MENUNGGU PAIRING",
                 pairingPin.c_str());
+}
+
+bool sendPairingHandshake() {
+  if (WiFi.status() != WL_CONNECTED || savedHmacSecret.length() > 0) return false;
+
+  JsonDocument doc;
+  doc["deviceCode"] = deviceId;
+  doc["pin"] = pairingPin;
+  doc["firmwareVersion"] = "v2";
+  String body;
+  serializeJson(doc, body);
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(8000);
+  HTTPClient http;
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setConnectTimeout(6000);
+  if (!http.begin(client, HANDSHAKE_URL)) return false;
+
+  http.setTimeout(8000);
+  http.addHeader("Content-Type", "application/json");
+  int code = http.POST(body);
+  String resp = http.getString();
+  http.end();
+
+  Serial.printf("[HANDSHAKE] POST %s -> %d | %s\n", HANDSHAKE_URL, code, resp.c_str());
+  if (code >= 200 && code < 300) {
+    handshakeSent = true;
+    return true;
+  }
+  return false;
+}
+
+void pollClaimStatus() {
+  if (WiFi.status() != WL_CONNECTED || savedHmacSecret.length() > 0) return;
+
+  if (!handshakeSent) {
+    sendPairingHandshake();
+  }
+
+  String url = String(CLAIM_STATUS_URL) + "?deviceCode=" + deviceId;
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(8000);
+  HTTPClient http;
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setConnectTimeout(6000);
+  if (!http.begin(client, url)) return;
+
+  http.setTimeout(8000);
+  int code = http.GET();
+  String resp = http.getString();
+  http.end();
+
+  if (code >= 200 && code < 300) {
+    JsonDocument doc;
+    if (deserializeJson(doc, resp) == DeserializationError::Ok) {
+      bool paired = doc["paired"] | false;
+      if (paired && doc["hmacSecret"].is<const char*>()) {
+        String sec = String(doc["hmacSecret"].as<const char*>());
+        sec.trim();
+        if (sec.length() > 0) {
+          saveHmacSecretToNvs(sec);
+          renderLcdPage();
+        }
+      }
+    }
+  }
 }
 
 // ============================================================================
@@ -648,11 +753,13 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
 
   http.setTimeout(10000);
   http.addHeader("Content-Type", "application/json");
+  http.addHeader("X-Device-Timestamp", timestamp);
   http.addHeader("x-tembox-timestamp", timestamp);
 
   String activeSecret = (strlen(HMAC_SECRET) > 0) ? String(HMAC_SECRET) : savedHmacSecret;
   if (activeSecret.length() > 0) {
     String sig = computeHmacHex(activeSecret, jsonPayload);
+    http.addHeader("X-Device-Signature", sig);
     http.addHeader("x-tembox-signature", sig);
   }
 
@@ -662,6 +769,19 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
 
   Serial.printf("[HTTP] POST %s -> %d (%s) | %s\n",
                 TELEMETRY_URL, httpCode, http.errorToString(httpCode).c_str(), resp.c_str());
+
+  if (httpCode == 401) {
+    JsonDocument errDoc;
+    if (deserializeJson(errDoc, resp) == DeserializationError::Ok) {
+      if (errDoc["is_paired"].is<bool>() && !errDoc["is_paired"].as<bool>()) {
+        resetDevicePairing();
+        return false;
+      }
+    }
+    resetDevicePairing();
+    return false;
+  }
+
   if (httpCode >= 200 && httpCode < 300) {
     JsonDocument respDoc;
     if (deserializeJson(respDoc, resp) == DeserializationError::Ok) {
@@ -669,12 +789,12 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
         String newSecret = String(respDoc["hmac_secret"].as<const char*>());
         newSecret.trim();
         if (newSecret.length() > 0 && newSecret != savedHmacSecret) {
-          savedHmacSecret = newSecret;
-          prefs.begin("tembox", false);
-          prefs.putString("hmac_secret", savedHmacSecret);
-          prefs.end();
-          Serial.println("[TEMBOX] HMAC Secret berhasil disimpan ke NVS.");
+          saveHmacSecretToNvs(newSecret);
         }
+      }
+      if (respDoc["is_paired"].is<bool>() && !respDoc["is_paired"].as<bool>()) {
+        resetDevicePairing();
+        return false;
       }
       if (respDoc["is_paired"].is<bool>() && respDoc["is_paired"].as<bool>()) {
         setDevicePaired(true);
@@ -903,7 +1023,7 @@ void handleBootResetButton(unsigned long now) {
         lcdPtr->print("Restart ESP32");
       }
       setRgbColor(0, 0, 255);
-      prefs.begin("tembox", false);
+      prefs.begin(NVS_AUTH_NS, false);
       prefs.clear();
       prefs.end();
       wm.resetSettings();
@@ -1232,6 +1352,9 @@ void setup() {
     lcdPtr->backlight();
   }
   syncNtpAndRtc();
+  if (WiFi.status() == WL_CONNECTED && savedHmacSecret.length() == 0) {
+    sendPairingHandshake();
+  }
   initMqtt();
 
   readTemperatureSensor();
@@ -1250,8 +1373,12 @@ void loop() {
   // 1. Cek tombol BOOT (GPIO 0) ditahan 5 detik untuk reset Wi-Fi
   handleBootResetButton(now);
 
-  // 2. Rotasi PIN otomatis tiap 5 menit jika belum terkoneksi ke user
+  // 2. Rotasi PIN otomatis tiap 5 menit & polling claim-status tiap 4 detik jika belum paired
   rotatePairingPinIfNeeded();
+  if (savedHmacSecret.length() == 0 && WiFi.status() == WL_CONNECTED && (now - lastClaimPollMs >= CLAIM_POLL_INTERVAL_MS)) {
+    lastClaimPollMs = now;
+    pollClaimStatus();
+  }
 
   // 3. Update indikator LED RGB & Buzzer fisik sesuai status
   updateRgbIndicator(now);

@@ -172,12 +172,12 @@ export async function pairDevice(payload: PairDevicePayload): Promise<TemboxDevi
   const cleanName = payload.boxName.trim();
   const cleanSerial = payload.deviceId.trim().toUpperCase();
 
-  const res = await fetch('/api/iot/pair', {
+  const res = await fetch('/api/devices/pair', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      action: 'pair',
       boxName: cleanName,
+      deviceCode: cleanSerial,
       deviceId: cleanSerial,
       pin: payload.pin,
     }),
@@ -194,7 +194,7 @@ export async function pairDevice(payload: PairDevicePayload): Promise<TemboxDevi
     serialNumber: cleanSerial,
     ipOrSerial: cleanSerial,
     placement: cleanName as PalkaPlacement,
-    status: 'offline', // Honest status: stays offline until physical telemetry heartbeat arrives
+    status: 'online',
     firmwareEsp32: 'v2.4.1-iot-marine',
     firmwareDs18b20: 'Probe Rev.3.2 (±0.5°C)',
     microSdIntervalSec: 15,

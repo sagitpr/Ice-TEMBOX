@@ -34,6 +34,7 @@ export function useSettingsLogic() {
     devices,
     setDevices,
     selectedDeviceCode,
+    setSelectedDeviceCode,
     isOnline: globalIsOnline,
     telemetry: globalTelemetry,
     sendMqttPing,
@@ -214,8 +215,10 @@ export function useSettingsLogic() {
       });
 
       setDevices((prev) => [...prev.filter((d) => d.id !== created.id && d.serialNumber !== created.serialNumber), created]);
+      setSelectedDeviceCode(created.serialNumber);
+      refreshDevices();
       setAddModalOpen(false);
-      showToast(`Perangkat ${created.name} (${created.serialNumber}) berhasil dihubungkan via LCD 1602!`, 'success');
+      showToast(`Perangkat ${created.name} (${created.serialNumber}) berhasil dihubungkan!`, 'success');
     } catch (err: unknown) {
       setAddFormError(err instanceof Error ? err.message : 'Gagal menghubungkan perangkat.');
     } finally {
