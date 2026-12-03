@@ -320,16 +320,18 @@ export async function updateHardwareConfig(payload: UpdateHardwareConfigPayload)
 }
 
 export async function deleteOrDisconnectDevice(deviceId: string): Promise<void> {
-  try {
-    await fetch('/api/iot/pair', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'unpair', deviceId }),
-    });
-  } catch {}
-  await simulateNetworkDelay(200);
+  const res = await fetch('/api/iot/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'unpair', deviceId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || 'Gagal memutuskan perangkat dari server.');
+  }
   const store = getStore();
-  store.devices = store.devices.filter((d) => d.id !== deviceId && d.serialNumber !== deviceId);
+  store.devices = store.devices.filter((d) => !matchesDeviceId(d, deviceId));
+  emitStoreEvent('tembox:device-deleted', { deviceId });
   emitStoreEvent('tembox:devices-updated', store.devices);
 }
 

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { getSupabaseAdmin } from '../../../../modules/supabase/supabaseAdmin';
 import { requireServerAuth } from '../../../../modules/auth/serverAuth';
+import { getHandshakeCache } from '../../../../modules/auth/deviceCrypto';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -116,7 +117,7 @@ export async function POST(request: Request) {
         const admin = getSupabaseAdmin();
         const { data: targetDev } = await admin
           .from('devices')
-          .select('id, user_id')
+          .select('id, user_id, device_code, serial_number')
           .or(`id.eq.${deviceId},device_code.eq.${deviceId},serial_number.eq.${deviceId}`)
           .maybeSingle();
 
@@ -134,7 +135,7 @@ export async function POST(request: Request) {
           );
         }
 
-        await admin
+        const { error: unpairErr } = await admin
           .from('devices')
           .update({
             user_id: null,
@@ -145,6 +146,31 @@ export async function POST(request: Request) {
             connection_status: 'offline',
           })
           .eq('id', targetDev.id);
+
+        if (unpairErr) {
+          // Fallback if user_id has a NOT NULL constraint in Supabase
+          const { error: fallbackErr } = await admin
+            .from('devices')
+            .update({
+              is_paired: false,
+              hmac_secret_hash: null,
+              mqtt_token_hash: null,
+              status: 'offline',
+              connection_status: 'offline',
+            })
+            .eq('id', targetDev.id);
+
+          if (fallbackErr) {
+            return NextResponse.json(
+              { success: false, error: `Gagal memutuskan perangkat: ${fallbackErr.message}` },
+              { status: 500 }
+            );
+          }
+        }
+
+        const cache = getHandshakeCache();
+        if (targetDev.device_code) cache.delete(String(targetDev.device_code).toUpperCase());
+        if (targetDev.serial_number) cache.delete(String(targetDev.serial_number).toUpperCase());
       }
 
       return NextResponse.json({
