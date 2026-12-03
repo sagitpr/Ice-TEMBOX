@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, UserPlus } from '../../../app/components/Icons';
 import type { TemboxDevice } from '../../../lib/services/dashboardService';
+import { useTemboxContext } from '../../../context/TemboxProvider';
 
 interface SettingsDevicesProps {
   devices: TemboxDevice[];
@@ -13,6 +14,13 @@ export const SettingsDevices: React.FC<SettingsDevicesProps> = ({
   onOpenAddModal,
   onOpenDetailModal,
 }) => {
+  const {
+    isOnline: globalIsOnline,
+    lastSeenAt: globalLastSeenAt,
+    selectedDeviceCode,
+    telemetry: globalTelemetry,
+  } = useTemboxContext();
+
   return (
     <div
       className="settings-section-flat"
@@ -41,9 +49,17 @@ export const SettingsDevices: React.FC<SettingsDevicesProps> = ({
           </div>
         ) : (
           devices.map((device) => {
-            const isOnline = device.lastSeenAt
-              ? (Date.now() - new Date(device.lastSeenAt).getTime() < 30000)
-              : device.status === 'online';
+            const devCode = device.serialNumber || device.ipOrSerial || '';
+            const isPrimary =
+              (selectedDeviceCode && devCode === selectedDeviceCode) || devices.length === 1;
+            const isOnline = isPrimary
+              ? globalIsOnline || (globalLastSeenAt !== null && Date.now() - globalLastSeenAt < 25000)
+              : device.lastSeenAt
+                ? Date.now() - new Date(device.lastSeenAt).getTime() < 25000
+                : false;
+            const displayPingMs = isPrimary
+              ? (globalTelemetry.pingMs ?? device.lastPingMs)
+              : device.lastPingMs;
 
             return (
               <div
@@ -85,7 +101,7 @@ export const SettingsDevices: React.FC<SettingsDevicesProps> = ({
                         &bull; {isOnline ? 'Terkoneksi' : 'Terputus'}
                       </span>{' '}
                       &bull; {device.serialNumber || device.ipOrSerial}
-                      {isOnline && typeof device.lastPingMs === 'number' ? ` • ${device.lastPingMs} ms` : ' • -- ms'}
+                      {isOnline && typeof displayPingMs === 'number' ? ` • ${displayPingMs} ms` : ' • -- ms'}
                     </div>
                   </div>
                 </div>
@@ -108,7 +124,7 @@ export const SettingsDevices: React.FC<SettingsDevicesProps> = ({
         onClick={onOpenAddModal}
       >
         <UserPlus size={14} />
-        <span>+ Tambah Perangkat</span>
+        <span>Tambah Perangkat</span>
       </button>
     </div>
   );

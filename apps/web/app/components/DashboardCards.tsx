@@ -206,7 +206,7 @@ export const DashboardCards: React.FC<DashboardCardsProps> = ({
         {/* Baris 3: Sub-teks Polos Status Hardware */}
         <div className="metric-footer" style={{ fontSize: '12px', color: '#64748B', lineHeight: 1.3 }}>
           <span suppressHydrationWarning>
-            {sdStatus !== '--' ? 'MicroSD & RTC Aktif' : 'Menunggu sinkronisasi'}
+            {sdStatus !== '--' ? sdStatus : 'Menunggu sinkronisasi'}
           </span>
         </div>
       </div>

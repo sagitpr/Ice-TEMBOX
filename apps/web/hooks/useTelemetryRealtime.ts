@@ -97,13 +97,13 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
 
   let sdStatusStr = '--';
   if (telemetry.sdStatus === 'OK' || telemetry.sdStatus === 'OK_SYNCED') {
-    sdStatusStr = `MicroSD Aktif • Antrean: ${telemetry.offlineQueueCount ?? 0}`;
+    sdStatusStr = 'MicroSD & RTC Aktif';
   } else if (
     telemetry.sdStatus === 'NO_SD' ||
     telemetry.sdStatus === 'ERR' ||
     telemetry.sdStatus === 'SD:ERR'
   ) {
-    sdStatusStr = 'MicroSD Tidak Terdeteksi';
+    sdStatusStr = 'RTC Aktif • Tanpa MicroSD';
   } else if (telemetry.sdStatus) {
     sdStatusStr = telemetry.sdStatus;
   }
