@@ -59,6 +59,11 @@ interface TemboxContextValue {
   telemetryLogs: TelemetryLogItem[];
   settings: TemboxGlobalSettings;
   sendMqttPing: () => Promise<number>;
+  sendMqttCommand: (
+    action: string,
+    config?: Record<string, unknown>,
+    targetDeviceCode?: string
+  ) => boolean;
   refreshDevices: () => Promise<void>;
   refreshTelemetry: () => Promise<void>;
   updateGlobalSettings: (patch: Partial<TemboxGlobalSettings>) => void;
@@ -550,6 +555,21 @@ export const TemboxProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return Math.round(performance.now() - start);
   }, []);
 
+  const sendMqttCommand = useCallback(
+    (action: string, config?: Record<string, unknown>, targetDeviceCode?: string): boolean => {
+      const targetCode = targetDeviceCode || selectedDeviceRef.current;
+      const client = clientRef.current;
+      if (!client || !client.connected || !targetCode) return false;
+      client.publish(
+        `icetempbox/v1/${targetCode}/cmd`,
+        JSON.stringify({ action, ...(config ? { config } : {}) }),
+        { qos: 1 }
+      );
+      return true;
+    },
+    []
+  );
+
   const updateGlobalSettings = useCallback((patch: Partial<TemboxGlobalSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -579,6 +599,7 @@ export const TemboxProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         telemetryLogs,
         settings,
         sendMqttPing,
+        sendMqttCommand,
         refreshDevices,
         refreshTelemetry,
         updateGlobalSettings,

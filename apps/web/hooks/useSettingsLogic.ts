@@ -37,6 +37,7 @@ export function useSettingsLogic() {
     isOnline: globalIsOnline,
     telemetry: globalTelemetry,
     sendMqttPing,
+    sendMqttCommand,
     refreshDevices,
     updateGlobalSettings,
   } = useTemboxContext();
@@ -377,6 +378,15 @@ export function useSettingsLogic() {
         critThreshold: payload.critThreshold,
         buzzerEnabled: payload.buzzerEnabled,
       });
+      sendMqttCommand(
+        'UPDATE_CONFIG',
+        {
+          warnThreshold: payload.warnThreshold,
+          critThreshold: payload.critThreshold,
+          buzzerEnabled: payload.buzzerEnabled,
+        },
+        updated.serialNumber
+      );
       refreshDevices();
       fetch('/api/iot/device-command', {
         method: 'POST',

@@ -144,6 +144,9 @@ unsigned long lastBuzzerToggleMs = 0;
 unsigned long lastPinRotateMs  = 0;
 unsigned long lastWifiReconnectMs = 0;
 unsigned long lastSdRetryMs    = 0;
+unsigned long lastLcdHardResyncMs = 0;
+constexpr unsigned long LCD_HARD_RESYNC_INTERVAL_MS = 60000; // 60 detik hard resync 4-bit
+uint8_t activeLcdAddr = 0x27;
 const unsigned long PIN_ROTATE_INTERVAL_MS = 300000; // 5 menit (300.000 ms)
 constexpr unsigned long RECONNECT_RETRY_INTERVAL_MS = 30000; // 30 detik
 unsigned long bootPressStartMs = 0;
@@ -153,46 +156,31 @@ bool ledBlinkState = false;
 bool buzzerBeepState = false;
 
 // ============================================================================
-// FUNGSI UTILITAS LED RGB (PWM)
+// FUNGSI UTILITAS LED RGB (EKSKLUSIF DIGITAL HIGH/LOW)
 // ============================================================================
 void setRgbColor(uint8_t r, uint8_t g, uint8_t b) {
-  uint8_t outR = COMMON_ANODE ? (255 - r) : r;
-  uint8_t outG = COMMON_ANODE ? (255 - g) : g;
-  uint8_t outB = COMMON_ANODE ? (255 - b) : b;
-  analogWrite(PIN_LED_R, outR);
-  analogWrite(PIN_LED_G, outG);
-  analogWrite(PIN_LED_B, outB);
+  bool onR = (r > 0);
+  bool onG = (g > 0);
+  bool onB = (b > 0);
+  digitalWrite(PIN_LED_R, COMMON_ANODE ? (onR ? LOW : HIGH) : (onR ? HIGH : LOW));
+  digitalWrite(PIN_LED_G, COMMON_ANODE ? (onG ? LOW : HIGH) : (onG ? HIGH : LOW));
+  digitalWrite(PIN_LED_B, COMMON_ANODE ? (onB ? LOW : HIGH) : (onB ? HIGH : LOW));
 }
 
 void updateRgbIndicator(unsigned long now) {
   if (isWifiSetupMode) {
-    // Biru berkedip saat setup Wi-Fi / pairing
-    if (now - lastLedBlinkMs >= 400) {
-      lastLedBlinkMs = now;
-      ledBlinkState = !ledBlinkState;
-      setRgbColor(0, 0, ledBlinkState ? 255 : 0);
-    }
-    return;
+    // 1. Mode WiFiManager AP (TEMBOX-SETUP): Biru murni (R=LOW, G=LOW, B=HIGH)
+    setRgbColor(0, 0, 1);
+  } else if (!sensorValid || currentTemp > critThreshold) {
+    // 2. Suhu kritis/bahaya (> critThreshold) atau sensor error: Merah murni (R=HIGH, G=LOW, B=LOW)
+    setRgbColor(1, 0, 0);
+  } else if (currentTemp > warnThreshold) {
+    // 3. Suhu waspada (> warnThreshold): Kuning/Oranye (R=HIGH, G=HIGH, B=LOW)
+    setRgbColor(1, 1, 0);
+  } else {
+    // 4. Suhu aman (<= warnThreshold): Hijau murni (R=LOW, G=HIGH, B=LOW)
+    setRgbColor(0, 1, 0);
   }
-
-  if (!sensorValid || currentTemp > critThreshold) {
-    // Merah berkedip cepat saat suhu bahaya (> critThreshold) atau sensor error
-    if (now - lastLedBlinkMs >= 180) {
-      lastLedBlinkMs = now;
-      ledBlinkState = !ledBlinkState;
-      setRgbColor(ledBlinkState ? 255 : 0, 0, 0);
-    }
-    return;
-  }
-
-  if (currentTemp > warnThreshold) {
-    // Kuning solid saat waspada (warnThreshold .. critThreshold)
-    setRgbColor(255, 180, 0);
-    return;
-  }
-
-  // Hijau solid saat suhu aman (<= warnThreshold)
-  setRgbColor(0, 220, 40);
 }
 
 // ============================================================================
@@ -545,7 +533,10 @@ static void mqttEventHandler(void* handlerArgs, esp_event_base_t base, int32_t e
             digitalWrite(PIN_BUZZER, LOW);
           } else if (strcmp(action, "UPDATE_CONFIG") == 0 && cmdDoc["config"].is<JsonObject>()) {
             JsonObject cfg = cmdDoc["config"];
-            if (cfg["buzzerEnabled"].is<bool>()) buzzerEnabled = cfg["buzzerEnabled"].as<bool>();
+            if (cfg["buzzerEnabled"].is<bool>()) {
+              buzzerEnabled = cfg["buzzerEnabled"].as<bool>();
+              if (!buzzerEnabled) digitalWrite(PIN_BUZZER, LOW);
+            }
             if (cfg["warnThreshold"].is<float>() || cfg["warnThreshold"].is<int>()) warnThreshold = cfg["warnThreshold"].as<float>();
             if (cfg["critThreshold"].is<float>() || cfg["critThreshold"].is<int>()) critThreshold = cfg["critThreshold"].as<float>();
           }
@@ -1026,6 +1017,9 @@ void printLcdLine(uint8_t row, const String& text) {
   snprintf(buf, sizeof(buf), "%-16.16s", clean.c_str());
   lcdPtr->setCursor(0, row);
   lcdPtr->print(buf);
+  if (row == 0) {
+    delay(2);
+  }
 }
 
 void renderLcdPage() {
@@ -1134,13 +1128,15 @@ void sendLcdI2cResetNibble(uint8_t addr, uint8_t nibble) {
   Wire.endTransmission();
 }
 
-void resetHd44780OverI2c(uint8_t addr) {
+void hardResyncLcd4Bit() {
   for (int i = 0; i < 3; i++) {
-    sendLcdI2cResetNibble(addr, 0x30);
+    sendLcdI2cResetNibble(activeLcdAddr, 0x30);
     delay(5);
   }
-  sendLcdI2cResetNibble(addr, 0x20);
+  sendLcdI2cResetNibble(activeLcdAddr, 0x20);
   delay(5);
+  Wire.setClock(10000);
+  Wire.setTimeOut(150);
 }
 
 // ============================================================================
@@ -1166,8 +1162,8 @@ void setup() {
   pinMode(PIN_BAT_ADC, INPUT);
 
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
-  Wire.setClock(25000);
-  Wire.setTimeOut(100);
+  Wire.setClock(10000);
+  Wire.setTimeOut(150);
 
   uint8_t lcdAddr = 0x27;
   bool found0x27 = false;
@@ -1200,15 +1196,16 @@ void setup() {
   } else if (fallbackAddr != 0) {
     lcdAddr = fallbackAddr;
   }
-  Serial.printf("[LCD] Menggunakan alamat I2C: 0x%02X\n", lcdAddr);
+  activeLcdAddr = lcdAddr;
+  Serial.printf("[LCD] Menggunakan alamat I2C: 0x%02X\n", activeLcdAddr);
 
-  lcdPtr = new LiquidCrystal_I2C(lcdAddr, 16, 2);
+  lcdPtr = new LiquidCrystal_I2C(activeLcdAddr, 16, 2);
   delay(150);
-  resetHd44780OverI2c(lcdAddr);
+  hardResyncLcd4Bit();
   lcdPtr->init();
   delay(150);
-  Wire.setClock(25000);
-  Wire.setTimeOut(100);
+  Wire.setClock(10000);
+  Wire.setTimeOut(150);
   lcdPtr->backlight();
   lcdPtr->clear();
   delay(150);
@@ -1227,6 +1224,13 @@ void setup() {
   initMicroSd();
 
   connectWiFi();
+  if (WiFi.status() == WL_CONNECTED && lcdPtr) {
+    hardResyncLcd4Bit();
+    lcdPtr->init();
+    Wire.setClock(10000);
+    Wire.setTimeOut(150);
+    lcdPtr->backlight();
+  }
   syncNtpAndRtc();
   initMqtt();
 
@@ -1234,9 +1238,10 @@ void setup() {
   readBatterySensor();
   renderLcdPage();
 
-  lastSensorReadMs = millis();
-  lastLcdSwitchMs  = millis();
-  lastTelemetryMs  = millis();
+  lastSensorReadMs    = millis();
+  lastLcdSwitchMs     = millis();
+  lastTelemetryMs     = millis();
+  lastLcdHardResyncMs = millis();
 }
 
 void loop() {
@@ -1280,6 +1285,17 @@ void loop() {
   if (now - lastLcdSwitchMs >= LCD_SWITCH_INTERVAL_MS) {
     lastLcdSwitchMs = now;
     lcdPage = (lcdPage + 1) % 4;
+    renderLcdPage();
+  }
+
+  // 4a. Hard resync 4-bit LCD setiap 60 detik untuk memulihkan jika ada gangguan Wi-Fi
+  if (lcdPtr && (now - lastLcdHardResyncMs >= LCD_HARD_RESYNC_INTERVAL_MS)) {
+    lastLcdHardResyncMs = now;
+    hardResyncLcd4Bit();
+    lcdPtr->init();
+    Wire.setClock(10000);
+    Wire.setTimeOut(150);
+    lcdPtr->backlight();
     renderLcdPage();
   }
 

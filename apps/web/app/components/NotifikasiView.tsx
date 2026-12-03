@@ -21,6 +21,7 @@ import {
   HeaderNotificationItem
 } from '../../lib/services/dashboardService';
 import { getSupabaseClient } from '../../modules/supabase/supabaseClient';
+import { useTemboxContext } from '../../context/TemboxProvider';
 
 interface NotifikasiViewProps {
   onNavigateTab?: (tab: string) => void;
@@ -33,6 +34,7 @@ interface DeviceOption {
 }
 
 export default function NotifikasiView({ onNavigateTab }: NotifikasiViewProps) {
+  const { sendMqttCommand, selectedDeviceCode } = useTemboxContext();
   const [notifications, setNotifications] = useState<HeaderNotificationItem[]>([]);
   const [devices, setDevices] = useState<DeviceOption[]>([]);
   const [activeTab, setActiveTab] = useState<'all' | 'unread' | 'warning' | 'system'>('all');
@@ -184,6 +186,8 @@ export default function NotifikasiView({ onNavigateTab }: NotifikasiViewProps) {
   const handleMuteBuzzer = async (notificationId: string, deviceId?: string | null) => {
     setActionLoadingId(notificationId);
     setActionStatus(null);
+    // Kirim perintah instan via MQTT WebSocket agar buzzer langsung mati <1 detik
+    sendMqttCommand('MUTE_BUZZER', undefined, selectedDeviceCode || undefined);
     try {
       const res = await fetch('/api/iot/device-command', {
         method: 'POST',
