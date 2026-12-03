@@ -1255,8 +1255,8 @@ void hardResyncLcd4Bit() {
   }
   sendLcdI2cResetNibble(activeLcdAddr, 0x20);
   delay(5);
-  Wire.setClock(10000);
-  Wire.setTimeOut(150);
+  Wire.setClock(50000);
+  Wire.setTimeOut(100);
 }
 
 // ============================================================================
@@ -1282,8 +1282,8 @@ void setup() {
   pinMode(PIN_BAT_ADC, INPUT);
 
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
-  Wire.setClock(10000);
-  Wire.setTimeOut(150);
+  Wire.setClock(50000);
+  Wire.setTimeOut(100);
 
   uint8_t lcdAddr = 0x27;
   bool found0x27 = false;
@@ -1322,10 +1322,8 @@ void setup() {
   lcdPtr = new LiquidCrystal_I2C(activeLcdAddr, 16, 2);
   delay(150);
   hardResyncLcd4Bit();
-  lcdPtr->init();
+  lcdPtr->begin(16, 2);
   delay(150);
-  Wire.setClock(10000);
-  Wire.setTimeOut(150);
   lcdPtr->backlight();
   lcdPtr->clear();
   delay(150);
@@ -1345,10 +1343,7 @@ void setup() {
 
   connectWiFi();
   if (WiFi.status() == WL_CONNECTED && lcdPtr) {
-    hardResyncLcd4Bit();
-    lcdPtr->init();
-    Wire.setClock(10000);
-    Wire.setTimeOut(150);
+    lcdPtr->display();
     lcdPtr->backlight();
   }
   syncNtpAndRtc();
@@ -1415,13 +1410,10 @@ void loop() {
     renderLcdPage();
   }
 
-  // 4a. Hard resync 4-bit LCD setiap 60 detik untuk memulihkan jika ada gangguan Wi-Fi
+  // 4a. Soft-refresh LCD setiap 60 detik (tanpa memanggil init() agar 4-bit tidak bergeser)
   if (lcdPtr && (now - lastLcdHardResyncMs >= LCD_HARD_RESYNC_INTERVAL_MS)) {
     lastLcdHardResyncMs = now;
-    hardResyncLcd4Bit();
-    lcdPtr->init();
-    Wire.setClock(10000);
-    Wire.setTimeOut(150);
+    lcdPtr->display();
     lcdPtr->backlight();
     renderLcdPage();
   }

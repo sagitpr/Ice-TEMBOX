@@ -422,6 +422,11 @@ export function useSettingsLogic() {
     try {
       await deleteOrDisconnectDevice(deviceId);
       setDevices((prev) => prev.filter((d) => d.id !== deviceId && d.serialNumber !== deviceId));
+      setDetailModalOpen(false);
+      setSelectedDevice(null);
+      await refreshDevices();
+      showToast('Perangkat berhasil diputuskan dari akun.', 'info');
+      return true;
       setSelectedDevice(null);
       setDetailModalOpen(false);
 

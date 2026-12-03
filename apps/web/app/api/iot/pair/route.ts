@@ -137,8 +137,10 @@ export async function POST(request: Request) {
         await admin
           .from('devices')
           .update({
+            user_id: null,
             is_paired: false,
             hmac_secret_hash: null,
+            mqtt_token_hash: null,
             status: 'offline',
             connection_status: 'offline',
           })

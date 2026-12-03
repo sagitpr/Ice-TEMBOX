@@ -142,6 +142,17 @@ export async function POST(request: Request) {
           { status: 401 }
         );
       }
+      verifiedFromDb = true;
+    }
+
+    if (!verifiedFromDb && !existingDev) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Perangkat ${deviceCode} belum terdeteksi online. Pastikan Device ID sama persis dengan layar LCD (misal TBX-D82240) dan alat sudah terhubung Wi-Fi.`,
+        },
+        { status: 404 }
+      );
     }
 
     const plainHmacSecret = generateRandomHmacSecret();

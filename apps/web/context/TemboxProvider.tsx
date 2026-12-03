@@ -267,14 +267,28 @@ export const TemboxProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       setDevices(mapped);
       if (mapped.length > 0) {
-        const primary = mapped[0];
-        setSelectedDeviceCode((prev) => prev || primary.serialNumber);
+        const activeOrFirst = mapped.find((d) => d.status === 'online') || mapped[0];
+        setSelectedDeviceCode((prev) => {
+          if (prev && mapped.some((d) => d.serialNumber === prev)) return prev;
+          return activeOrFirst.serialNumber;
+        });
+        if (activeOrFirst.lastSeenAt) {
+          const seenMs = new Date(activeOrFirst.lastSeenAt).getTime();
+          if (!isNaN(seenMs) && Date.now() - seenMs <= OFFLINE_THRESHOLD_MS) {
+            lastSeenAtRef.current = seenMs;
+            setLastSeenAt(seenMs);
+            setIsOnline(true);
+          }
+        }
         setSettings((prev) => ({
           ...prev,
-          warnThreshold: primary.warnThreshold,
-          critThreshold: primary.critThreshold,
-          buzzerEnabled: primary.buzzerEnabled,
+          warnThreshold: activeOrFirst.warnThreshold,
+          critThreshold: activeOrFirst.critThreshold,
+          buzzerEnabled: activeOrFirst.buzzerEnabled,
         }));
+      } else {
+        setSelectedDeviceCode(null);
+        setIsOnline(false);
       }
     } catch {
       // Ignore unauthenticated/transient errors on public pages
@@ -301,9 +315,24 @@ export const TemboxProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [ingestTelemetryPoint]);
 
-  // Initial load of registered devices
+  // Initial load & re-sync on login/device events
   useEffect(() => {
     refreshDevices();
+    const handleSync = () => {
+      refreshDevices();
+    };
+    window.addEventListener('tembox:auth-changed', handleSync);
+    window.addEventListener('tembox:session_updated', handleSync);
+    window.addEventListener('tembox:devices-updated', handleSync);
+    window.addEventListener('tembox:device-added', handleSync);
+    window.addEventListener('tembox:device-deleted', handleSync);
+    return () => {
+      window.removeEventListener('tembox:auth-changed', handleSync);
+      window.removeEventListener('tembox:session_updated', handleSync);
+      window.removeEventListener('tembox:devices-updated', handleSync);
+      window.removeEventListener('tembox:device-added', handleSync);
+      window.removeEventListener('tembox:device-deleted', handleSync);
+    };
   }, [refreshDevices]);
 
   // Load telemetry when selectedDeviceCode changes

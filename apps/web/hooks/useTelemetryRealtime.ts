@@ -49,8 +49,15 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
     telemetryLogs,
     settings,
     sendMqttPing,
+    refreshDevices,
     refreshTelemetry,
   } = useTemboxContext();
+
+  useEffect(() => {
+    if (devices.length === 0) {
+      refreshDevices();
+    }
+  }, [devices.length, refreshDevices]);
 
   useEffect(() => {
     if (initialDeviceCode && !selectedDeviceCode) {

@@ -58,7 +58,9 @@ export async function GET(request: Request) {
         last_seen_at,
         is_paired
       `)
-      .eq('user_id', authResult.user.id);
+      .eq('user_id', authResult.user.id)
+      .eq('is_paired', true)
+      .order('last_seen_at', { ascending: false, nullsFirst: false });
 
     if (filterTarget) {
       devicesQuery = devicesQuery.or(
