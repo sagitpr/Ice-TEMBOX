@@ -15,6 +15,7 @@ export interface TemboxRealtimePayload {
   signal_rssi?: number | null;
   ping_ms?: number | null;
   sd_status?: string | null;
+  offline_queue_count?: number | null;
   recorded_at?: string;
   device_timestamp?: string;
   created_at?: string;
@@ -40,7 +41,8 @@ export interface UseTemboxRealtimeResult {
   reconnectAll: () => void;
 }
 
-const WATCHDOG_TIMEOUT_MS = 20000; // 20 detik tanpa heartbeat -> Terputus
+const WATCHDOG_TIMEOUT_MS = 25000; // 25 detik tanpa heartbeat -> Terputus
+const DEFAULT_MQTT_WS_URL = 'wss://broker.emqx.io:8084/mqtt';
 
 export function useTemboxRealtime(
   deviceId: string | null,
@@ -75,8 +77,7 @@ export function useTemboxRealtime(
   const connectMqtt = useCallback(() => {
     if (typeof window === 'undefined' || !deviceId) return;
 
-    const wsUrl = process.env.NEXT_PUBLIC_MQTT_WS_URL?.trim();
-    if (!wsUrl) return;
+    const wsUrl = process.env.NEXT_PUBLIC_MQTT_WS_URL?.trim() || DEFAULT_MQTT_WS_URL;
 
     if (clientRef.current) {
       try {
@@ -96,10 +97,11 @@ export function useTemboxRealtime(
 
     clientRef.current = client;
 
-    const telemetryTopic = `tembox/${deviceId}/telemetry`;
-    const syncTopic = `tembox/${deviceId}/sync`;
-    const statusTopic = `tembox/${deviceId}/status`;
-    const pongTopic = `tembox/${deviceId}/pong`;
+    const prefix = `icetempbox/v1/${deviceId}`;
+    const telemetryTopic = `${prefix}/telemetry`;
+    const syncTopic = `${prefix}/sync`;
+    const statusTopic = `${prefix}/status`;
+    const pongTopic = `${prefix}/pong`;
 
     client.on('connect', () => {
       setMqttConnected(true);
@@ -174,6 +176,8 @@ export function useTemboxRealtime(
             signal_rssi: typeof payload.signal_rssi === 'number' ? payload.signal_rssi : null,
             ping_ms: typeof payload.ping_ms === 'number' ? payload.ping_ms : null,
             sd_status: typeof payload.sd_status === 'string' ? payload.sd_status : 'OK',
+            offline_queue_count:
+              typeof payload.offline_queue_count === 'number' ? payload.offline_queue_count : null,
             recorded_at: recordedAt,
             device_timestamp: typeof payload.device_timestamp === 'string' ? payload.device_timestamp : recordedAt,
             is_offline_sync: Boolean(payload.is_offline_sync) || topic === syncTopic,
@@ -193,7 +197,7 @@ export function useTemboxRealtime(
     if (!client || !client.connected || !deviceId) return false;
     const reqId = `ping_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     pendingPingsRef.current.set(reqId, performance.now());
-    client.publish(`tembox/${deviceId}/ping`, JSON.stringify({ req_id: reqId }), { qos: 0 });
+    client.publish(`icetempbox/v1/${deviceId}/ping`, JSON.stringify({ req_id: reqId }), { qos: 0 });
     return true;
   }, [deviceId]);
 

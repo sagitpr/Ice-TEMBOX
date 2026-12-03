@@ -63,21 +63,28 @@ export async function GET(request: Request) {
       );
     }
 
-    // Fetch latest ping_ms per device from telemetry_logs
+    // Fetch latest telemetry metadata (ping_ms, signal_rssi, sd_status, offline_queue_count) per device
     const deviceIds = (devices || []).map((d) => d.id);
-    const latestPingMap = new Map<string, number>();
+    const latestMetaMap = new Map<
+      string,
+      { pingMs: number | null; rssi: number | null; sdStatus: string | null; offlineQueueCount: number }
+    >();
     if (deviceIds.length > 0) {
       const { data: recentLogs } = await admin
         .from('telemetry_logs')
-        .select('device_id, ping_ms, recorded_at')
+        .select('device_id, ping_ms, signal_rssi, sd_status, offline_queue_count, recorded_at')
         .in('device_id', deviceIds)
-        .not('ping_ms', 'is', null)
         .order('recorded_at', { ascending: false })
         .limit(50);
 
       for (const row of recentLogs || []) {
-        if (row.device_id && typeof row.ping_ms === 'number' && !latestPingMap.has(row.device_id)) {
-          latestPingMap.set(row.device_id, row.ping_ms);
+        if (row.device_id && !latestMetaMap.has(row.device_id)) {
+          latestMetaMap.set(row.device_id, {
+            pingMs: typeof row.ping_ms === 'number' ? row.ping_ms : null,
+            rssi: typeof row.signal_rssi === 'number' ? row.signal_rssi : null,
+            sdStatus: typeof row.sd_status === 'string' ? row.sd_status : null,
+            offlineQueueCount: typeof row.offline_queue_count === 'number' ? row.offline_queue_count : 0,
+          });
         }
       }
     }
@@ -90,7 +97,8 @@ export async function GET(request: Request) {
         : false;
       const honestStatus: 'online' | 'offline' =
         dev.status !== 'offline' && isRecentlySeen ? 'online' : 'offline';
-      const realPingMs = honestStatus === 'online' ? (latestPingMap.get(dev.id) ?? null) : null;
+      const meta = latestMetaMap.get(dev.id);
+      const realPingMs = honestStatus === 'online' ? (meta?.pingMs ?? null) : null;
 
       return {
         id: dev.id,
@@ -111,10 +119,13 @@ export async function GET(request: Request) {
         buzzerEnabled: Boolean(dev.buzzer_enabled ?? true),
         firmwareEsp32: dev.firmware_esp32,
         firmwareDs18b20: dev.firmware_ds18b20,
-        mqttTopicTelemetry: `tembox/${dev.serial_number || dev.device_code}/telemetry`,
-        mqttTopicCmd: `tembox/${dev.serial_number || dev.device_code}/cmd`,
+        mqttTopicTelemetry: `icetempbox/v1/${dev.serial_number || dev.device_code}/telemetry`,
+        mqttTopicCmd: `icetempbox/v1/${dev.serial_number || dev.device_code}/cmd`,
         lastTemperatureC: dev.last_temperature_c ? Number(dev.last_temperature_c) : null,
         lastPingMs: realPingMs,
+        signalRssi: meta?.rssi ?? null,
+        sdStatus: meta?.sdStatus ?? null,
+        offlineQueueCount: meta?.offlineQueueCount ?? 0,
         lastSeenAt: dev.last_seen_at || null,
         lastSyncAt: dev.last_seen_at ? new Date(dev.last_seen_at).toLocaleString('id-ID') : 'Belum pernah terhubung',
       };

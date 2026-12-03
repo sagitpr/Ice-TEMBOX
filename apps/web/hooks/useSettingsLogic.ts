@@ -427,7 +427,13 @@ export function useSettingsLogic() {
   // Toggle Notification Preferences
   const handleToggleSetting = async (key: keyof NotificationSettingState) => {
     const nextValue = !notifSettings[key];
-    setNotifSettings((prev) => ({ ...prev, [key]: nextValue }));
+    const nextState = { ...notifSettings, [key]: nextValue };
+    setNotifSettings(nextState);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('tembox_notif_settings', JSON.stringify(nextState));
+      } catch {}
+    }
     try {
       const updated = await toggleNotificationSettings(key, nextValue);
       setNotifSettings(updated);

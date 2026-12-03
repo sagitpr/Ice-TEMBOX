@@ -135,10 +135,17 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
       }
     }
 
-    if (point.sd_status) {
-      setSdStatus(point.sd_status === 'OK' || point.sd_status === 'OK_SYNCED' ? 'MicroSD & RTC Aktif' : point.sd_status);
+    if (point.sd_status === 'OK' || point.sd_status === 'OK_SYNCED') {
+      const qCount = typeof (point as { offline_queue_count?: number | null }).offline_queue_count === 'number'
+        ? (point as { offline_queue_count?: number | null }).offline_queue_count
+        : 0;
+      setSdStatus(`MicroSD Aktif • Antrean: ${qCount}`);
+    } else if (point.sd_status === 'NO_SD' || point.sd_status === 'ERR' || point.sd_status === 'SD:ERR') {
+      setSdStatus('MicroSD Tidak Terdeteksi');
+    } else if (point.sd_status) {
+      setSdStatus(point.sd_status);
     } else {
-      setSdStatus('MicroSD & RTC Aktif');
+      setSdStatus('--');
     }
 
     const recDate = point.recorded_at ? new Date(point.recorded_at) : new Date();
@@ -200,7 +207,7 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
       }
 
       const diffSec = Math.floor((Date.now() - lastSeenRef.current) / 1000);
-      if (diffSec <= 20) {
+      if (diffSec <= 25) {
         setSystemConnected(true);
         setConnectionStatusText('Terkoneksi');
       } else {
@@ -247,7 +254,12 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
 
   useEffect(() => {
     refreshTelemetry();
-  }, [refreshTelemetry]);
+    if (!selectedDeviceCode) return;
+    const pollInterval = setInterval(() => {
+      refreshTelemetry();
+    }, 5000);
+    return () => clearInterval(pollInterval);
+  }, [refreshTelemetry, selectedDeviceCode]);
 
   // Supabase Realtime WebSocket subscription (INSERT & UPDATE)
   useEffect(() => {

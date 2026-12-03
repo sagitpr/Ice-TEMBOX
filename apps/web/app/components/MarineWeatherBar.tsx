@@ -247,24 +247,26 @@ export const MarineWeatherBar: React.FC<MarineWeatherBarProps> = ({
     }
   }, [weather.lat, weather.lon, fetchWeatherForCoords]);
 
-  // Live Test Ping handler measuring client-to-server roundtrip
+  // Live Test Ping handler: triggers MQTT ping/pong RTT and measures server fallback
   const handleTestPing = async () => {
     if (isPinging || !selectedDeviceCode) return;
     setIsPinging(true);
     const start = performance.now();
     try {
-      await fetch('/api/ping', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientTime: Date.now(), deviceCode: selectedDeviceCode }),
-      });
+      if (onPingTested) {
+        await Promise.resolve(onPingTested(0));
+      } else {
+        await fetch('/api/ping', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clientTime: Date.now(), deviceCode: selectedDeviceCode }),
+        });
+      }
       const roundtripMs = Math.round(performance.now() - start);
       setLastTestedPing(roundtripMs);
-      if (onPingTested) onPingTested(roundtripMs);
     } catch {
       const fallbackMs = Math.round(performance.now() - start);
       setLastTestedPing(fallbackMs);
-      if (onPingTested) onPingTested(fallbackMs);
     } finally {
       setIsPinging(false);
     }
@@ -275,14 +277,23 @@ export const MarineWeatherBar: React.FC<MarineWeatherBarProps> = ({
     if (!selectedDeviceCode || telemetryLogs.length === 0) return;
 
     let csvContent = 'data:text/csv;charset=utf-8,';
-    csvContent += 'Timestamp,Device,Temperature_C,Signal_RSSI_dBm,Ping_Latency_ms,Status\n';
+    csvContent += 'timestamp,device_id,suhu_c,status,baterai_pct,rssi_dbm,sd_status\n';
 
     telemetryLogs.forEach((row) => {
       const time = row.recorded_at || new Date().toISOString();
       const temp = row.temperature_c !== undefined ? row.temperature_c : '--';
+      const status =
+        typeof row.temperature_c === 'number'
+          ? row.temperature_c <= 2
+            ? 'AMAN'
+            : row.temperature_c <= 4
+              ? 'WASPADA'
+              : 'BAHAYA'
+          : '--';
+      const bat = (row as { battery_pct?: number | null }).battery_pct ?? '--';
       const rssi = row.signal_rssi !== undefined && row.signal_rssi !== null ? row.signal_rssi : '--';
-      const ping = row.ping_ms !== undefined && row.ping_ms !== null ? row.ping_ms : '--';
-      csvContent += `${time},${selectedDeviceCode},${temp},${rssi},${ping},Online\n`;
+      const sd = (row as { sd_status?: string | null }).sd_status || '--';
+      csvContent += `${time},${selectedDeviceCode},${temp},${status},${bat},${rssi},${sd}\n`;
     });
 
     const encodedUri = encodeURI(csvContent);

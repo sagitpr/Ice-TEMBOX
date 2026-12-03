@@ -17,6 +17,7 @@
 #include <Preferences.h>
 #include <mbedtls/md.h>
 #include <mqtt_client.h>
+#include <time.h>
 
 // ============================================================================
 // KONFIGURASI OPSIONAL WI-FI & KEAMANAN
@@ -29,8 +30,8 @@ const char* DEFAULT_WIFI_PASS = "";
 // Endpoint telemetri TEMBOX
 const char* TELEMETRY_URL = "https://www.ice-tembox.web.id/api/telemetry";
 
-// Konfigurasi Broker MQTT (contoh: "mqtt://broker.emqx.io:1883" atau "mqtts://...")
-const char* MQTT_BROKER_URI = "";
+// Konfigurasi Broker MQTT (default publik EMQX agar real-time langsung aktif)
+const char* MQTT_BROKER_URI = "mqtt://broker.emqx.io:1883";
 const char* MQTT_USERNAME   = "";
 const char* MQTT_PASSWORD   = "";
 
@@ -79,8 +80,9 @@ constexpr uint8_t PIN_BOOT_BTN = 0;
 float warnThreshold = 2.0f;
 float critThreshold = 4.0f;
 constexpr unsigned long LCD_SWITCH_INTERVAL_MS     = 4000;
-constexpr unsigned long TELEMETRY_INTERVAL_MS      = 5000;
-constexpr unsigned long SENSOR_READ_INTERVAL_MS    = 5000;
+constexpr unsigned long TELEMETRY_INTERVAL_MS      = 3000;
+constexpr unsigned long SENSOR_READ_INTERVAL_MS    = 3000;
+constexpr unsigned long HEARTBEAT_INTERVAL_MS      = 10000;
 constexpr unsigned long BOOT_HOLD_RESET_MS         = 5000;
 constexpr unsigned long WIFI_CONNECT_TIMEOUT_MS    = 8000;
 constexpr char LOG_FILE_PATH[]   = "/tembox_log.csv";
@@ -90,7 +92,10 @@ constexpr char QUEUE_JSONL_PATH[] = "/queue.jsonl";
 esp_mqtt_client_handle_t mqttClient = nullptr;
 volatile bool mqttConnected = false;
 volatile int lastAckedMqttMsgId = -1;
+bool ntpSynced = false;
 uint32_t msgSequence = 0;
+uint32_t offlineQueueCount = 0;
+unsigned long lastHeartbeatMs = 0;
 String mqttStatusTopic = "";
 String mqttTelemetryTopic = "";
 String mqttSyncTopic = "";
@@ -288,21 +293,88 @@ void initRtc() {
   }
 }
 
+void syncNtpAndRtc() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov", "id.pool.ntp.org");
+
+  unsigned long startWait = millis();
+  time_t nowSec = time(nullptr);
+  while (nowSec <= 1700000000L && (millis() - startWait) < 5000) {
+    delay(100);
+    nowSec = time(nullptr);
+  }
+
+  if (nowSec > 1700000000L) {
+    struct tm timeinfo;
+    localtime_r(&nowSec, &timeinfo);
+    RtcDateTime ntpDt(
+      static_cast<uint16_t>(timeinfo.tm_year + 1900),
+      static_cast<uint8_t>(timeinfo.tm_mon + 1),
+      static_cast<uint8_t>(timeinfo.tm_mday),
+      static_cast<uint8_t>(timeinfo.tm_hour),
+      static_cast<uint8_t>(timeinfo.tm_min),
+      static_cast<uint8_t>(timeinfo.tm_sec)
+    );
+    rtc.SetIsWriteProtected(false);
+    rtc.SetIsRunning(true);
+    rtc.SetDateTime(ntpDt);
+    ntpSynced = true;
+    Serial.printf("[NTP] Waktu sinkron & RTC DS1302 dikalibrasi: %04u-%02u-%02u %02u:%02u:%02u WIB\n",
+                  ntpDt.Year(), ntpDt.Month(), ntpDt.Day(),
+                  ntpDt.Hour(), ntpDt.Minute(), ntpDt.Second());
+  } else {
+    Serial.println("[NTP] Peringatan: Sinkronisasi NTP timeout (5 detik), cek koneksi internet.");
+  }
+}
+
+bool isSystemTimeValid() {
+  RtcDateTime dt = rtc.GetDateTime();
+  if (dt.Year() >= 2025 && dt.Year() <= 2035) {
+    return true;
+  }
+  return (time(nullptr) > 1700000000L);
+}
+
 String getIsoTimestamp() {
   RtcDateTime dt = rtc.GetDateTime();
   char buf[32];
-  snprintf(
-    buf,
-    sizeof(buf),
-    "%04u-%02u-%02uT%02u:%02u:%02u+07:00",
-    dt.Year(),
-    dt.Month(),
-    dt.Day(),
-    dt.Hour(),
-    dt.Minute(),
-    dt.Second()
-  );
-  return String(buf);
+
+  if (dt.Year() >= 2025 && dt.Year() <= 2035) {
+    snprintf(
+      buf,
+      sizeof(buf),
+      "%04u-%02u-%02uT%02u:%02u:%02u+07:00",
+      dt.Year(),
+      dt.Month(),
+      dt.Day(),
+      dt.Hour(),
+      dt.Minute(),
+      dt.Second()
+    );
+    return String(buf);
+  }
+
+  time_t nowSec = time(nullptr);
+  if (nowSec > 1700000000L) {
+    struct tm timeinfo;
+    localtime_r(&nowSec, &timeinfo);
+    snprintf(
+      buf,
+      sizeof(buf),
+      "%04d-%02d-%02dT%02d:%02d:%02d+07:00",
+      timeinfo.tm_year + 1900,
+      timeinfo.tm_mon + 1,
+      timeinfo.tm_mday,
+      timeinfo.tm_hour,
+      timeinfo.tm_min,
+      timeinfo.tm_sec
+    );
+    return String(buf);
+  }
+
+  // Fallback sementara sebelum NTP/RTC siap (akan ditahan di antrean offline)
+  return String("1970-01-01T00:00:00+07:00");
 }
 
 // ============================================================================
@@ -390,6 +462,10 @@ String buildTelemetryJson(float tempC, const String& timestamp, const String& st
   doc["device_timestamp"] = timestamp;
   doc["status"] = statusStr;
   doc["sd_status"] = sdReady ? "OK" : "NO_SD";
+  doc["offline_queue_count"] = offlineQueueCount;
+  doc["battery_voltage"] = serialized(String(batteryVoltage, 2));
+  doc["battery_pct"] = batteryPercent;
+  doc["battery_status"] = batteryStatus;
   doc["signal_rssi"] = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
   doc["is_offline_sync"] = isOfflineSync;
 
@@ -405,6 +481,7 @@ void enqueueJsonlLog(const String& jsonLine) {
   if (q) {
     q.println(jsonLine);
     q.close();
+    offlineQueueCount++;
   }
 }
 
@@ -481,13 +558,14 @@ static void mqttEventHandler(void* handlerArgs, esp_event_base_t base, int32_t e
 }
 
 void initMqtt() {
-  mqttStatusTopic    = "tembox/" + deviceId + "/status";
-  mqttTelemetryTopic = "tembox/" + deviceId + "/telemetry";
-  mqttSyncTopic      = "tembox/" + deviceId + "/sync";
-  mqttAlertTopic     = "tembox/" + deviceId + "/alert";
-  mqttPingTopic      = "tembox/" + deviceId + "/ping";
-  mqttPongTopic      = "tembox/" + deviceId + "/pong";
-  mqttCmdTopic       = "tembox/" + deviceId + "/cmd";
+  String prefix      = "icetempbox/v1/" + deviceId;
+  mqttStatusTopic    = prefix + "/status";
+  mqttTelemetryTopic = prefix + "/telemetry";
+  mqttSyncTopic      = prefix + "/sync";
+  mqttAlertTopic     = prefix + "/alert";
+  mqttPingTopic      = prefix + "/ping";
+  mqttPongTopic      = prefix + "/pong";
+  mqttCmdTopic       = prefix + "/cmd";
 
   if (strlen(MQTT_BROKER_URI) == 0) {
     Serial.println("[MQTT] MQTT_BROKER_URI kosong, menggunakan HTTPS telemetri.");
@@ -547,7 +625,10 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
   doc["device_timestamp"] = timestamp;
   doc["status"] = statusStr;
   doc["sd_status"] = sdReady ? "OK" : "NO_SD";
+  doc["offline_queue_count"] = offlineQueueCount;
+  doc["battery_voltage"] = serialized(String(batteryVoltage, 2));
   doc["battery_pct"] = batteryPercent;
+  doc["battery_status"] = batteryStatus;
   doc["signal_rssi"] = WiFi.RSSI();
   doc["is_offline_sync"] = isOfflineSync;
 
@@ -556,15 +637,16 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
 
   WiFiClientSecure client;
   client.setInsecure();
-  client.setTimeout(5000);
+  client.setTimeout(10000);
 
   HTTPClient http;
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setConnectTimeout(8000);
   if (!http.begin(client, TELEMETRY_URL)) {
     return false;
   }
 
-  http.setTimeout(5000);
+  http.setTimeout(10000);
   http.addHeader("Content-Type", "application/json");
   http.addHeader("x-tembox-timestamp", timestamp);
 
@@ -673,7 +755,7 @@ void syncOfflineQueue() {
 }
 
 void syncJsonlQueue() {
-  if (!sdReady || WiFi.status() != WL_CONNECTED || !SD.exists(QUEUE_JSONL_PATH)) return;
+  if (!sdReady || WiFi.status() != WL_CONNECTED || !isSystemTimeValid() || !SD.exists(QUEUE_JSONL_PATH)) return;
   if (strlen(MQTT_BROKER_URI) > 0 && !mqttConnected) return;
 
   File q = SD.open(QUEUE_JSONL_PATH, FILE_READ);
@@ -683,8 +765,9 @@ void syncJsonlQueue() {
   if (SD.exists(tempJsonlPath)) SD.remove(tempJsonlPath);
   File tmp = SD.open(tempJsonlPath, FILE_WRITE);
 
-  constexpr int MAX_SYNC_BATCH = 8;
+  constexpr int MAX_SYNC_BATCH = 5;
   int syncedCount = 0;
+  uint32_t remainingCount = 0;
   bool keepRemaining = false;
 
   while (q.available()) {
@@ -696,14 +779,14 @@ void syncJsonlQueue() {
       bool acked = false;
       if (mqttConnected) {
         acked = mqttPublishWithAck(mqttSyncTopic, line, 1, 0);
-      } else {
-        // Fallback HTTPS jika broker MQTT tidak dikonfigurasi
-        JsonDocument doc;
-        if (deserializeJson(doc, line) == DeserializationError::Ok) {
-          float t = doc["temperature_c"] | -127.0f;
-          String ts = String(doc["timestamp"] | "");
-          String st = String(doc["status"] | "ERR");
-          acked = sendTelemetryPayload(t, ts, st, true);
+      }
+      JsonDocument doc;
+      if (deserializeJson(doc, line) == DeserializationError::Ok) {
+        float t = doc["temperature_c"] | -127.0f;
+        String ts = String(doc["timestamp"] | "");
+        String st = String(doc["status"] | "ERR");
+        if (sendTelemetryPayload(t, ts, st, true)) {
+          acked = true;
         }
       }
 
@@ -717,8 +800,10 @@ void syncJsonlQueue() {
 
     if (tmp) {
       tmp.println(line);
+      remainingCount++;
     }
   }
+  offlineQueueCount = remainingCount;
 
   q.close();
   if (tmp) tmp.close();
@@ -936,25 +1021,28 @@ void printLcdLine(uint8_t row, const String& text) {
 
 void renderLcdPage() {
   if (!lcdPtr) return;
+  lcdPtr->display();
+  lcdPtr->backlight();
   if (lcdPage == 0) {
     if (sensorValid) {
       char line1[17];
-      snprintf(line1, sizeof(line1), "SUHU: %.1f C", currentTemp);
+      snprintf(line1, sizeof(line1), "SUHU: %+.1f C", currentTemp);
       printLcdLine(0, String(line1));
     } else {
-      printLcdLine(0, "Suhu: SENSOR ERR");
+      printLcdLine(0, "SUHU: SENSOR ERR");
     }
     printLcdLine(1, "Status: " + insulationStatus);
   } else if (lcdPage == 1) {
     printLcdLine(0, "ID: " + deviceId);
-    String netStr = (WiFi.status() == WL_CONNECTED) ? "ONLINE" : "OFFLINE";
+    String wifiStr = (WiFi.status() == WL_CONNECTED) ? "WIFI:OK" : "OFFLINE";
+    String sdStr = sdReady ? "SD:OK" : "SD:NO";
     String line2 = isPaired
-      ? ("TERHUBUNG " + netStr)
-      : ("PIN:" + pairingPin + " " + netStr);
+      ? (wifiStr + "  " + sdStr)
+      : ("PIN:" + pairingPin + " " + (WiFi.status() == WL_CONNECTED ? "ON" : "OF"));
     printLcdLine(1, line2);
   } else if (lcdPage == 2) {
     char batLine1[17];
-    snprintf(batLine1, sizeof(batLine1), "BAT:%.2fV %d%%", batteryVoltage, batteryPercent);
+    snprintf(batLine1, sizeof(batLine1), "BAT:%.1fV %d%%", batteryVoltage, batteryPercent);
     printLcdLine(0, String(batLine1));
 
     String chgStr = (batteryStatus == "FULL")
@@ -962,7 +1050,7 @@ void renderLcdPage() {
       : (batteryStatus == "CHG")
         ? "CHG:ISI"
         : "CHG:NORM";
-    String sdStr = sdReady ? "SD:OK" : "SD:ERR";
+    String sdStr = sdReady ? "SD:OK" : "SD:NO";
     printLcdLine(1, chgStr + " " + sdStr);
   } else {
     RtcDateTime dt = rtc.GetDateTime();
@@ -1108,6 +1196,7 @@ void setup() {
   initMicroSd();
 
   connectWiFi();
+  syncNtpAndRtc();
   initMqtt();
 
   readTemperatureSensor();
@@ -1132,12 +1221,14 @@ void loop() {
   updateRgbIndicator(now);
   updateBuzzerIndicator(now);
 
-  // 3b. Auto-reconnect Wi-Fi & Auto-retry MicroSD tiap 30 detik secara non-blocking
+  // 3b. Auto-reconnect Wi-Fi, NTP sync & Auto-retry MicroSD tiap 30 detik secara non-blocking
   if (now - lastWifiReconnectMs >= RECONNECT_RETRY_INTERVAL_MS) {
     lastWifiReconnectMs = now;
     if (WiFi.status() != WL_CONNECTED) {
       Serial.println("[WiFi] Terputus, mencoba reconnect otomatis...");
       WiFi.reconnect();
+    } else if (!ntpSynced) {
+      syncNtpAndRtc();
     }
   }
 
@@ -1161,7 +1252,14 @@ void loop() {
     renderLcdPage();
   }
 
-  // 5. Setiap 5 detik: catat ke MicroSD & kirim via MQTT QoS 1 / HTTPS atau antre ke /queue.jsonl
+  // 4b. Heartbeat MQTT status setiap 10 detik (QoS 1, retain=true)
+  if (mqttConnected && (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS)) {
+    lastHeartbeatMs = now;
+    String hbPayload = "{\"online\":true,\"rssi\":" + String(WiFi.RSSI()) + "}";
+    esp_mqtt_client_publish(mqttClient, mqttStatusTopic.c_str(), hbPayload.c_str(), hbPayload.length(), 1, 1);
+  }
+
+  // 5. Setiap 3 detik: catat ke MicroSD & kirim dual-mode (MQTT QoS 1 + HTTPS) atau antre ke /queue.jsonl
   if (now - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
     lastTelemetryMs = now;
     String ts = getIsoTimestamp();
@@ -1173,20 +1271,23 @@ void loop() {
 
     appendCsvLog(ts, currentTemp, insulationStatus, wifiOnline);
 
-    bool sent = false;
-    if (wifiOnline) {
+    bool timeOk = isSystemTimeValid();
+    bool mqttSent = false;
+    bool httpSent = false;
+    if (wifiOnline && timeOk) {
       if (mqttConnected) {
         String liveJson = buildTelemetryJson(currentTemp, ts, insulationStatus, false);
-        sent = mqttPublishWithAck(mqttTelemetryTopic, liveJson, 1, 0);
-        if (sent && insulationStatus == "BAHAYA") {
+        mqttSent = mqttPublishWithAck(mqttTelemetryTopic, liveJson, 1, 0);
+        if (mqttSent && insulationStatus == "BAHAYA") {
           mqttPublishWithAck(mqttAlertTopic, liveJson, 1, 0);
         }
       }
-      if (!sent && strlen(MQTT_BROKER_URI) == 0) {
-        sent = sendTelemetryPayload(currentTemp, ts, insulationStatus, false);
-      }
+      httpSent = sendTelemetryPayload(currentTemp, ts, insulationStatus, false);
+    } else if (wifiOnline && !timeOk) {
+      Serial.println("[NTP] Menunggu waktu valid sebelum kirim ke server, data disimpan ke /queue.jsonl...");
     }
 
+    bool sent = mqttSent || httpSent;
     if (sent) {
       syncJsonlQueue();
       syncOfflineQueue();
