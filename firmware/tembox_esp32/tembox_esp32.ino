@@ -150,11 +150,16 @@ unsigned long lastLcdHardResyncMs = 0;
 unsigned long lastClaimPollMs  = 0;
 unsigned long lastHttpsSyncMs  = 0;
 bool handshakeSent             = false;
-constexpr unsigned long LCD_HARD_RESYNC_INTERVAL_MS = 60000; // 60 detik hard resync 4-bit
+bool lcdPostBootResyncDone     = false;
+unsigned long bootLoopStartMs  = 0;
+constexpr unsigned long LCD_HARD_RESYNC_INTERVAL_MS = 30000; // 30 detik auto-resync 4-bit cepat
 constexpr unsigned long CLAIM_POLL_INTERVAL_MS      = 4000;  // 4 detik polling claim-status
 constexpr unsigned long HTTPS_SYNC_INTERVAL_MS      = 15000; // 15 detik sync HTTPS DB saat MQTT aktif
 constexpr char NVS_AUTH_NS[] = "tembox_auth";
 uint8_t activeLcdAddr = 0x27;
+uint32_t activeI2cFreq = 50000;
+String lastLcdLine0 = "";
+String lastLcdLine1 = "";
 const unsigned long PIN_ROTATE_INTERVAL_MS = 300000; // 5 menit (300.000 ms)
 constexpr unsigned long RECONNECT_RETRY_INTERVAL_MS = 30000; // 30 detik
 unsigned long bootPressStartMs = 0;
@@ -332,16 +337,30 @@ bool sendPairingHandshake() {
   Serial.printf("[HANDSHAKE] POST %s -> %d | %s\n", HANDSHAKE_URL, code, resp.c_str());
   if (code >= 200 && code < 300) {
     handshakeSent = true;
+    JsonDocument respDoc;
+    if (deserializeJson(respDoc, resp) == DeserializationError::Ok) {
+      if (respDoc["alreadyPaired"] | false) {
+        setDevicePaired(true);
+        pairingPin = "PAIRED";
+        Serial.println("[AUTH] Perangkat sudah ter-pairing di server, lewati layar PIN.");
+      }
+    }
     return true;
   }
   return false;
 }
 
 void pollClaimStatus() {
-  if (WiFi.status() != WL_CONNECTED || savedHmacSecret.length() > 0) return;
+  if (WiFi.status() != WL_CONNECTED || (isPaired && savedHmacSecret.length() > 0)) return;
 
   if (!handshakeSent) {
     sendPairingHandshake();
+    if (isPaired) {
+      lcdPage = 0;
+      lastLcdSwitchMs = millis();
+      renderLcdPage();
+      return;
+    }
   }
 
   String url = String(CLAIM_STATUS_URL) + "?deviceCode=" + deviceId;
@@ -374,6 +393,13 @@ void pollClaimStatus() {
           lastLcdSwitchMs = millis();
           renderLcdPage();
         }
+      } else if (paired && (doc["alreadyClaimed"] | false)) {
+        setDevicePaired(true);
+        pairingPin = "PAIRED";
+        lcdPage = 0;
+        lastLcdSwitchMs = millis();
+        renderLcdPage();
+        Serial.println("[AUTH] Perangkat sudah terklaim di akun user, masuk ke mode operasional.");
       }
     }
   }
@@ -489,19 +515,27 @@ void initMicroSd() {
   pinMode(PIN_SD_MISO, INPUT_PULLUP);
   delay(50);
 
-  SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI);
+  SPI.end();
+  delay(20);
+  SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
 
-  bool mounted = SD.begin(PIN_SD_CS, SPI, 1000000); // 1 MHz untuk stabilitas breadboard
-  if (!mounted) {
-    Serial.println("[SD] Mount 1 MHz gagal, mencoba ulang 400 kHz...");
+  const uint32_t sdFreqs[] = {400000, 1000000, 4000000};
+  bool mounted = false;
+  for (int i = 0; i < 3; i++) {
+    mounted = SD.begin(PIN_SD_CS, SPI, sdFreqs[i]);
+    if (mounted && SD.cardType() != CARD_NONE) {
+      Serial.printf("[SD] Mount berhasil pada frekuensi %lu Hz.\n", static_cast<unsigned long>(sdFreqs[i]));
+      break;
+    }
+    Serial.printf("[SD] Mount %lu Hz gagal, mencoba frekuensi berikutnya...\n", static_cast<unsigned long>(sdFreqs[i]));
     SD.end();
-    delay(200);
-    mounted = SD.begin(PIN_SD_CS, SPI, 400000); // Fallback 400 kHz
+    delay(150);
+    mounted = false;
   }
 
   if (!mounted) {
     sdReady = false;
-    Serial.println("[SD] Peringatan: Gagal mount MicroSD (cek kabel SPI 18/19/23/5 & FAT32).");
+    Serial.println("[SD] Peringatan: Gagal mount MicroSD (cek VCC=5V modul HW-125 / 3V3, kabel SPI 18/19/23/5, & format FAT32).");
     return;
   }
 
@@ -784,10 +818,8 @@ bool sendTelemetryPayload(float tempC, const String& timestamp, const String& st
     if (deserializeJson(errDoc, resp) == DeserializationError::Ok) {
       if (errDoc["is_paired"].is<bool>() && !errDoc["is_paired"].as<bool>()) {
         resetDevicePairing();
-        return false;
       }
     }
-    resetDevicePairing();
     return false;
   }
 
@@ -1152,6 +1184,13 @@ void printLcdLine(uint8_t row, const char* text) {
   String clean = sanitizeAsciiLcd(text ? String(text) : String(""));
   char buf[17];
   snprintf(buf, sizeof(buf), "%-16.16s", clean.c_str());
+  if (row == 0) {
+    if (lastLcdLine0 == String(buf)) return;
+    lastLcdLine0 = String(buf);
+  } else {
+    if (lastLcdLine1 == String(buf)) return;
+    lastLcdLine1 = String(buf);
+  }
   lcdPtr->setCursor(0, row);
   lcdPtr->print(buf);
   delay(2);
@@ -1166,8 +1205,8 @@ void renderLcdPage() {
   lcdPtr->display();
   lcdPtr->backlight();
 
-  // Tahap 4A: Mode Pairing (tampilkan Device ID & PIN 6 digit dengan jelas)
-  if (!isPaired || savedHmacSecret.length() == 0) {
+  // Tahap 4A: Mode Pairing (tampilkan Device ID & PIN 6 digit hanya jika belum paired)
+  if (!isPaired) {
     printLcdLine(0, "ID: " + deviceId);
     printLcdLine(1, "PIN: " + pairingPin);
     return;
@@ -1252,7 +1291,7 @@ void sendLcdI2cResetNibble(uint8_t addr, uint8_t nibble) {
   Wire.beginTransmission(addr);
   Wire.write((nibble & 0xF0) | bl | en);
   Wire.endTransmission();
-  delayMicroseconds(5);
+  delayMicroseconds(50);
   Wire.beginTransmission(addr);
   Wire.write((nibble & 0xF0) | bl);
   Wire.endTransmission();
@@ -1267,17 +1306,32 @@ void hardResyncLcd4Bit() {
   delay(5);
 }
 
+void fastResyncLcd4Bit() {
+  if (!lcdPtr) return;
+  Wire.setClock(activeI2cFreq);
+  Wire.setTimeOut(150);
+  hardResyncLcd4Bit();
+  lcdPtr->command(0x28); // 4-bit, 2-line, 5x8
+  lcdPtr->command(0x0C); // Display ON, cursor OFF
+  lcdPtr->command(0x06); // Entry mode increment
+  lcdPtr->backlight();
+  lastLcdLine0 = "";
+  lastLcdLine1 = "";
+}
+
 void initLcdSafe() {
   if (!lcdPtr) return;
-  Wire.setClock(10000);
+  lcdPtr->init(); // Reset state internal library (memanggil Wire.begin() default 100 kHz)
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  Wire.setClock(activeI2cFreq);
   Wire.setTimeOut(150);
   delay(50);
   hardResyncLcd4Bit();
-  lcdPtr->init();
-  Wire.setClock(10000);
-  Wire.setTimeOut(150);
+  lcdPtr->begin(16, 2); // Jalankan inisialisasi HD44780 2-baris penuh pada activeI2cFreq
   lcdPtr->backlight();
   lcdPtr->clear();
+  lastLcdLine0 = "";
+  lastLcdLine1 = "";
   delay(50);
 }
 
@@ -1303,32 +1357,43 @@ void setup() {
   pinMode(PIN_BOOT_BTN, INPUT_PULLUP);
   pinMode(PIN_BAT_ADC, INPUT);
 
-  // Jeda stabilisasi daya baterai & step-down sebelum inisialisasi I2C LCD
-  delay(800);
+  // Jeda stabilisasi daya baterai & step-down LM2596 sebelum inisialisasi I2C LCD
+  delay(1500);
 
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
-  Wire.setClock(10000);
-  Wire.setTimeOut(150);
-
+  const uint32_t i2cFreqs[] = {50000, 100000, 10000};
   uint8_t lcdAddr = 0x27;
   bool found0x27 = false;
   bool found0x3F = false;
   uint8_t fallbackAddr = 0;
   uint8_t i2cCount = 0;
-  Serial.print("[I2C] Memindai perangkat I2C: ");
-  for (uint8_t addr = 1; addr < 127; addr++) {
-    Wire.beginTransmission(addr);
-    if (Wire.endTransmission() == 0) {
-      Serial.printf("0x%02X ", addr);
-      i2cCount++;
-      if (addr == 0x27) found0x27 = true;
-      else if (addr == 0x3F) found0x3F = true;
-      else if (fallbackAddr == 0 && ((addr >= 0x20 && addr <= 0x27) || (addr >= 0x38 && addr <= 0x3F))) {
-        fallbackAddr = addr;
+
+  for (int attempt = 0; attempt < 3 && i2cCount == 0; attempt++) {
+    if (attempt > 0) delay(250);
+    for (int fIdx = 0; fIdx < 3; fIdx++) {
+      Wire.setClock(i2cFreqs[fIdx]);
+      Wire.setTimeOut(150);
+      delay(20);
+      Serial.printf("[I2C] Memindai perangkat I2C (%lu Hz): ", static_cast<unsigned long>(i2cFreqs[fIdx]));
+      for (uint8_t addr = 1; addr < 127; addr++) {
+        Wire.beginTransmission(addr);
+        if (Wire.endTransmission() == 0) {
+          Serial.printf("0x%02X ", addr);
+          i2cCount++;
+          if (addr == 0x27) found0x27 = true;
+          else if (addr == 0x3F) found0x3F = true;
+          else if (fallbackAddr == 0 && ((addr >= 0x20 && addr <= 0x27) || (addr >= 0x38 && addr <= 0x3F))) {
+            fallbackAddr = addr;
+          }
+        }
+      }
+      Serial.println();
+      if (i2cCount > 0) {
+        activeI2cFreq = i2cFreqs[fIdx];
+        break;
       }
     }
   }
-  Serial.println();
 
   if (i2cCount == 0) {
     Serial.println("[I2C] PERINGATAN: Tidak ada perangkat I2C terdeteksi! Cek VCC=5V, GND, SDA=21, SCL=22.");
@@ -1396,23 +1461,32 @@ void setup() {
   }
 
   initMqtt();
+  delay(150);
   renderLcdPage();
 
   lastSensorReadMs    = millis();
   lastLcdSwitchMs     = millis();
   lastTelemetryMs     = millis();
   lastLcdHardResyncMs = millis();
+  bootLoopStartMs     = millis();
 }
 
 void loop() {
   unsigned long now = millis();
+
+  // 0. Auto-recovery LCD 1x setelah 5 detik masuk loop() (setelah lonjakan arus awal Wi-Fi/MQTT reda)
+  if (!lcdPostBootResyncDone && (now - bootLoopStartMs >= 5000)) {
+    lcdPostBootResyncDone = true;
+    initLcdSafe();
+    renderLcdPage();
+  }
 
   // 1. Cek tombol BOOT (GPIO 0) ditahan 5 detik untuk reset Wi-Fi
   handleBootResetButton(now);
 
   // 2. Rotasi PIN otomatis tiap 5 menit & polling claim-status tiap 4 detik jika belum paired
   rotatePairingPinIfNeeded();
-  if (savedHmacSecret.length() == 0 && WiFi.status() == WL_CONNECTED && (now - lastClaimPollMs >= CLAIM_POLL_INTERVAL_MS)) {
+  if (!isPaired && WiFi.status() == WL_CONNECTED && (now - lastClaimPollMs >= CLAIM_POLL_INTERVAL_MS)) {
     lastClaimPollMs = now;
     pollClaimStatus();
   }
@@ -1452,11 +1526,10 @@ void loop() {
     renderLcdPage();
   }
 
-  // 4a. Soft-refresh LCD setiap 60 detik (tanpa memanggil init() agar 4-bit tidak bergeser)
+  // 4a. Fast-resync 4-bit LCD setiap 30 detik (<30 ms, non-blocking) agar bebas karakter acak
   if (lcdPtr && (now - lastLcdHardResyncMs >= LCD_HARD_RESYNC_INTERVAL_MS)) {
     lastLcdHardResyncMs = now;
-    lcdPtr->display();
-    lcdPtr->backlight();
+    fastResyncLcd4Bit();
     renderLcdPage();
   }
 

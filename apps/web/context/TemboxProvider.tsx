@@ -143,41 +143,46 @@ export const TemboxProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       const recIso = point.recorded_at || new Date().toISOString();
       const recMs = new Date(recIso).getTime();
+      const prevSeenMs = lastSeenAtRef.current || 0;
+      const isStaleHistory =
+        !point.isLive && !isNaN(recMs) && prevSeenMs > 0 && recMs < prevSeenMs;
 
       if (point.isLive) {
         markPacketReceived();
-      } else if (!isNaN(recMs) && Date.now() - recMs <= OFFLINE_THRESHOLD_MS) {
-        lastSeenAtRef.current = Math.max(lastSeenAtRef.current || 0, recMs);
+      } else if (!isStaleHistory && !isNaN(recMs) && Date.now() - recMs <= OFFLINE_THRESHOLD_MS) {
+        lastSeenAtRef.current = Math.max(prevSeenMs, recMs);
         setLastSeenAt(lastSeenAtRef.current);
         setIsOnline(true);
       }
 
-      setTelemetry((prev) => ({
-        temperatureC: temp,
-        batteryVoltage:
-          point.battery_voltage !== undefined && point.battery_voltage !== null
-            ? Number(point.battery_voltage)
-            : prev.batteryVoltage,
-        batteryPercent:
-          point.battery_pct !== undefined && point.battery_pct !== null
-            ? Number(point.battery_pct)
-            : prev.batteryPercent,
-        batteryStatus: point.battery_status ?? prev.batteryStatus,
-        signalRssi:
-          point.signal_rssi !== undefined && point.signal_rssi !== null
-            ? Number(point.signal_rssi)
-            : prev.signalRssi,
-        pingMs:
-          point.ping_ms !== undefined && point.ping_ms !== null
-            ? Number(point.ping_ms)
-            : prev.pingMs,
-        sdStatus: point.sd_status ?? prev.sdStatus,
-        offlineQueueCount:
-          typeof point.offline_queue_count === 'number'
-            ? point.offline_queue_count
-            : prev.offlineQueueCount,
-        recordedAt: recIso,
-      }));
+      if (!isStaleHistory) {
+        setTelemetry((prev) => ({
+          temperatureC: temp,
+          batteryVoltage:
+            point.battery_voltage !== undefined && point.battery_voltage !== null
+              ? Number(point.battery_voltage)
+              : prev.batteryVoltage,
+          batteryPercent:
+            point.battery_pct !== undefined && point.battery_pct !== null
+              ? Number(point.battery_pct)
+              : prev.batteryPercent,
+          batteryStatus: point.battery_status ?? prev.batteryStatus,
+          signalRssi:
+            point.signal_rssi !== undefined && point.signal_rssi !== null
+              ? Number(point.signal_rssi)
+              : prev.signalRssi,
+          pingMs:
+            point.ping_ms !== undefined && point.ping_ms !== null
+              ? Number(point.ping_ms)
+              : prev.pingMs,
+          sdStatus: point.sd_status ?? prev.sdStatus,
+          offlineQueueCount:
+            typeof point.offline_queue_count === 'number'
+              ? point.offline_queue_count
+              : prev.offlineQueueCount,
+          recordedAt: recIso,
+        }));
+      }
 
       setTelemetryLogs((prev) => {
         const exists = prev.some((p) => {
@@ -306,7 +311,20 @@ export const TemboxProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.logs) && data.logs.length > 0) {
-        setTelemetryLogs(data.logs);
+        setTelemetryLogs((prev) => {
+          const mergedMap = new Map<string, TelemetryLogItem>();
+          for (const item of data.logs as TelemetryLogItem[]) {
+            const key = item.msg_id || item.recorded_at;
+            if (key) mergedMap.set(key, item);
+          }
+          for (const item of prev) {
+            const key = item.msg_id || item.recorded_at;
+            if (key && !mergedMap.has(key)) mergedMap.set(key, item);
+          }
+          return Array.from(mergedMap.values())
+            .sort((a, b) => new Date(b.recorded_at).getTime() - new Date(a.recorded_at).getTime())
+            .slice(0, 60);
+        });
         const latest = data.logs[0];
         ingestTelemetryPoint({ ...latest, isLive: false });
       }
