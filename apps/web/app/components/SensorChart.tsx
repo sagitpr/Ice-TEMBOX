@@ -15,6 +15,7 @@ import {
 } from './Icons';
 import type { TelemetryLogItem } from '../../hooks/useTelemetryRealtime';
 import type { HeaderNotificationItem } from '../../lib/services/dashboardService';
+import { isValidReading } from '../../modules/analytics/coldChainML.service';
 
 export interface TelemetryChartPoint {
   temperature_c?: number;
@@ -43,6 +44,7 @@ export const SensorChart: React.FC<SensorChartProps> = ({
   const [selectedLabel, setSelectedLabel] = useState('Hari ini');
   const [rangeLogs, setRangeLogs] = useState<TelemetryChartPoint[] | null>(null);
   const [loadingRange, setLoadingRange] = useState(false);
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   const filterRef = useRef<HTMLDivElement>(null);
 
@@ -104,20 +106,24 @@ export const SensorChart: React.FC<SensorChartProps> = ({
     setFilterOpen(false);
   };
 
-  // Combine fetched range logs with live stream (for today / 24h / 7d / 30d)
+  // Combine fetched range logs with live stream (WIB UTC+7 day boundary)
   const rawPoints: TelemetryChartPoint[] = (() => {
     const base = rangeLogs !== null ? rangeLogs : (selectedRange === 'today' ? telemetryLogs : []);
     if (selectedRange === 'yesterday') {
-      return [...base].sort(
-        (a, b) => new Date(a.recorded_at || 0).getTime() - new Date(b.recorded_at || 0).getTime()
-      );
+      return [...base]
+        .filter((p) => isValidReading(Number(p.temperature_c)))
+        .sort((a, b) => new Date(a.recorded_at || 0).getTime() - new Date(b.recorded_at || 0).getTime());
     }
 
     const nowMs = Date.now();
-    const startOfTodayMs = new Date().setHours(0, 0, 0, 0);
+    const wibOffsetMs = 7 * 60 * 60 * 1000;
+    const wibNow = new Date(nowMs + wibOffsetMs);
+    const startOfTodayWibMs =
+      Date.UTC(wibNow.getUTCFullYear(), wibNow.getUTCMonth(), wibNow.getUTCDate()) - wibOffsetMs;
+
     const minMs =
       selectedRange === 'today'
-        ? startOfTodayMs
+        ? startOfTodayWibMs
         : selectedRange === '24h'
           ? nowMs - 24 * 60 * 60 * 1000
           : selectedRange === '7d'
@@ -126,10 +132,16 @@ export const SensorChart: React.FC<SensorChartProps> = ({
 
     const mergedMap = new Map<string, TelemetryChartPoint>();
     for (const item of base) {
-      if (item.recorded_at) mergedMap.set(item.recorded_at, item);
+      if (item.recorded_at && isValidReading(Number(item.temperature_c))) {
+        mergedMap.set(item.recorded_at, item);
+      }
     }
     for (const live of telemetryLogs) {
-      if (live.recorded_at && new Date(live.recorded_at).getTime() >= minMs) {
+      if (
+        live.recorded_at &&
+        isValidReading(Number(live.temperature_c)) &&
+        new Date(live.recorded_at).getTime() >= minMs
+      ) {
         mergedMap.set(live.recorded_at, live);
       }
     }
@@ -144,28 +156,33 @@ export const SensorChart: React.FC<SensorChartProps> = ({
     rawPoints.length <= 24
       ? rawPoints
       : rawPoints.filter((_, idx) => idx === 0 || idx === rawPoints.length - 1 || idx % Math.ceil(rawPoints.length / 24) === 0);
-  const hasData = chartPoints.length > 1;
+  const hasData = chartPoints.length > 0;
 
   // Build SVG path
   const svgWidth = 560;
   const svgHeight = 200;
-  const paddingX = 40;
+  const paddingX = 44;
   const paddingY = 30;
 
   let pathD = '';
   let areaD = '';
+  let yMinVal = -2;
+  let yMaxVal = 6;
   const coordinatePoints: Array<{ x: number; y: number; temp: number; time: string }> = [];
 
   if (hasData) {
-    const temps = chartPoints.map((p) => p.temperature_c ?? -0.4);
-    const minVal = Math.min(-2, Math.floor(Math.min(...temps)));
-    const maxVal = Math.max(3, Math.ceil(Math.max(...temps)));
-    const rangeVal = maxVal - minVal || 1;
+    const temps = chartPoints.map((p) => Number(p.temperature_c));
+    yMinVal = Math.min(-2, Math.floor(Math.min(...temps)));
+    yMaxVal = Math.max(6, Math.ceil(Math.max(...temps)));
+    const rangeVal = yMaxVal - yMinVal || 1;
 
     chartPoints.forEach((p, index) => {
-      const temp = p.temperature_c ?? -0.4;
-      const x = paddingX + (index / (chartPoints.length - 1)) * (svgWidth - paddingX * 2);
-      const normalizedY = (temp - minVal) / rangeVal;
+      const temp = Number(p.temperature_c);
+      const x =
+        chartPoints.length === 1
+          ? svgWidth / 2
+          : paddingX + (index / (chartPoints.length - 1)) * (svgWidth - paddingX * 2);
+      const normalizedY = (temp - yMinVal) / rangeVal;
       const y = svgHeight - paddingY - normalizedY * (svgHeight - paddingY * 2);
 
       const d = p.recorded_at ? new Date(p.recorded_at) : new Date();
@@ -178,11 +195,13 @@ export const SensorChart: React.FC<SensorChartProps> = ({
       coordinatePoints.push({ x, y, temp, time: timeStr });
     });
 
-    pathD = coordinatePoints.reduce((acc, pt, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`, '');
-    const firstX = coordinatePoints[0].x;
-    const lastX = coordinatePoints[coordinatePoints.length - 1].x;
-    const bottomY = svgHeight - paddingY;
-    areaD = `${pathD} L ${lastX} ${bottomY} L ${firstX} ${bottomY} Z`;
+    if (coordinatePoints.length > 1) {
+      pathD = coordinatePoints.reduce((acc, pt, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`, '');
+      const firstX = coordinatePoints[0].x;
+      const lastX = coordinatePoints[coordinatePoints.length - 1].x;
+      const bottomY = svgHeight - paddingY;
+      areaD = `${pathD} L ${lastX} ${bottomY} L ${firstX} ${bottomY} Z`;
+    }
   }
 
   return (
@@ -246,31 +265,84 @@ export const SensorChart: React.FC<SensorChartProps> = ({
                   </linearGradient>
                 </defs>
 
-                {/* Subtle horizontal grid lines */}
+                {/* Y-Axis Scale Labels & Gridlines */}
                 <line x1={paddingX} y1={paddingY} x2={svgWidth - paddingX} y2={paddingY} stroke="#F1F5F9" strokeWidth="1" strokeDasharray="3 3" />
+                <text x={paddingX - 6} y={paddingY + 3.5} fontSize="10" fill="#64748B" textAnchor="end">
+                  {`${yMaxVal > 0 ? '+' : ''}${yMaxVal}°C`}
+                </text>
+
                 <line x1={paddingX} y1={svgHeight / 2} x2={svgWidth - paddingX} y2={svgHeight / 2} stroke="#E2E8F0" strokeWidth="1" strokeDasharray="3 3" />
+                <text x={paddingX - 6} y={svgHeight / 2 + 3.5} fontSize="10" fill="#64748B" textAnchor="end">
+                  {`${Math.round((yMaxVal + yMinVal) / 2) > 0 ? '+' : ''}${Math.round((yMaxVal + yMinVal) / 2)}°C`}
+                </text>
+
                 <line x1={paddingX} y1={svgHeight - paddingY} x2={svgWidth - paddingX} y2={svgHeight - paddingY} stroke="#E2E8F0" strokeWidth="1" />
+                <text x={paddingX - 6} y={svgHeight - paddingY + 3.5} fontSize="10" fill="#64748B" textAnchor="end">
+                  {`${yMinVal > 0 ? '+' : ''}${yMinVal}°C`}
+                </text>
 
-                {/* Shaded Area */}
-                <path d={areaD} fill="url(#palkaTempGradient)" />
+                {/* Shaded Area & Polyline */}
+                {areaD && <path d={areaD} fill="url(#palkaTempGradient)" />}
+                {pathD && (
+                  <path d={pathD} fill="none" stroke="#0284C7" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+                )}
 
-                {/* Temperature Polyline */}
-                <path d={pathD} fill="none" stroke="#0284C7" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+                {/* Data Points + Temperature Labels + Interactive Tooltip */}
+                {coordinatePoints.map((pt, idx) => {
+                  const isLatest = idx === coordinatePoints.length - 1;
+                  const showTempLabel = isLatest || idx % Math.max(1, Math.floor(coordinatePoints.length / 4)) === 0;
+                  return (
+                    <g
+                      key={idx}
+                      style={{ cursor: 'pointer' }}
+                      onMouseEnter={() => setHoveredIdx(idx)}
+                      onMouseLeave={() => setHoveredIdx(null)}
+                      onClick={() => setHoveredIdx(hoveredIdx === idx ? null : idx)}
+                    >
+                      <circle
+                        cx={pt.x}
+                        cy={pt.y}
+                        r={hoveredIdx === idx || isLatest ? 4.5 : 3.5}
+                        fill={isLatest ? '#0284C7' : '#FFFFFF'}
+                        stroke="#0284C7"
+                        strokeWidth="2"
+                      >
+                        <title>{`${pt.temp.toFixed(1)}°C (${pt.time} WIB)`}</title>
+                      </circle>
+                      {showTempLabel && hoveredIdx !== idx && (
+                        <text
+                          x={pt.x}
+                          y={Math.max(14, pt.y - 9)}
+                          fontSize="9.5"
+                          fontWeight={isLatest ? '700' : '600'}
+                          fill={isLatest ? '#0284C7' : '#475569'}
+                          textAnchor="middle"
+                        >
+                          {`${pt.temp.toFixed(1)}°C`}
+                        </text>
+                      )}
+                      {(idx % Math.max(1, Math.floor(coordinatePoints.length / 5)) === 0 || isLatest) && (
+                        <text x={pt.x} y={svgHeight - 10} fontSize="10" fill="#94A3B8" textAnchor="middle">
+                          {pt.time}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
 
-                {/* Data Points */}
-                {coordinatePoints.map((pt, idx) => (
-                  <g key={idx}>
-                    <circle cx={pt.x} cy={pt.y} r="3.5" fill="#FFFFFF" stroke="#0284C7" strokeWidth="2">
-                      <title>{`${pt.temp.toFixed(1)}°C (${pt.time})`}</title>
-                    </circle>
-                    {/* Timestamp label at bottom for selected points */}
-                    {(idx % Math.max(1, Math.floor(coordinatePoints.length / 5)) === 0 || idx === coordinatePoints.length - 1) && (
-                      <text x={pt.x} y={svgHeight - 10} fontSize="10" fill="#94A3B8" textAnchor="middle">
-                        {pt.time}
+                {hoveredIdx !== null && coordinatePoints[hoveredIdx] && (() => {
+                  const hp = coordinatePoints[hoveredIdx];
+                  const tx = Math.min(svgWidth - 115, Math.max(paddingX, hp.x - 52));
+                  const ty = Math.max(8, hp.y - 38);
+                  return (
+                    <g pointerEvents="none">
+                      <rect x={tx} y={ty} width="106" height="26" rx="6" fill="#0F172A" />
+                      <text x={tx + 53} y={ty + 16.5} fontSize="10.5" fontWeight="700" fill="#FFFFFF" textAnchor="middle">
+                        {`${hp.temp.toFixed(1)}°C • ${hp.time} WIB`}
                       </text>
-                    )}
-                  </g>
-                ))}
+                    </g>
+                  );
+                })()}
               </svg>
             </div>
           ) : (
@@ -319,8 +391,16 @@ export const SensorChart: React.FC<SensorChartProps> = ({
         <div id="dashNotifContainer" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           {notifications && notifications.length > 0 ? (
             notifications.slice(0, 3).map((item) => {
-              const isWarn = item.severity === 'warning';
+              const isDanger = item.severity === 'critical' || item.severity === 'warning';
               const isInfo = item.severity === 'info';
+              const iconColor =
+                item.severity === 'critical'
+                  ? '#DC2626'
+                  : item.severity === 'warning'
+                    ? '#D97706'
+                    : isInfo
+                      ? '#0284C7'
+                      : '#16A34A';
               return (
                 <div
                   key={item.id}
@@ -332,21 +412,8 @@ export const SensorChart: React.FC<SensorChartProps> = ({
                     borderBottom: '1px solid #F1F5F9',
                   }}
                 >
-                  <div
-                    style={{
-                      width: '28px',
-                      height: '28px',
-                      borderRadius: '6px',
-                      background: isWarn ? '#FEF2F2' : isInfo ? '#F1F5F9' : '#F8FAFC',
-                      border: isWarn ? '1px solid #DC2626' : '1px solid #E2E8F0',
-                      color: isWarn ? '#DC2626' : isInfo ? '#0284C7' : '#059669',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                    }}
-                  >
-                    {isWarn ? <AlertTriangle size={14} /> : isInfo ? <Thermometer size={14} /> : <ShieldCheck size={14} />}
+                  <div style={{ marginTop: '2px', flexShrink: 0, color: iconColor }}>
+                    {isDanger ? <AlertTriangle size={16} color={iconColor} /> : isInfo ? <Thermometer size={16} color={iconColor} /> : <ShieldCheck size={16} color={iconColor} />}
                   </div>
                   <div>
                     <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#0F172A', lineHeight: 1.3 }}>

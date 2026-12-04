@@ -25,7 +25,7 @@ import {
 } from './Icons';
 import type { TelemetryLogItem } from '../../hooks/useTelemetryRealtime';
 import { getSupabaseClient } from '../../modules/supabase/supabaseClient';
-import { runColdChainML } from '../../modules/analytics/coldChainML.service';
+import { isValidReading, runColdChainML } from '../../modules/analytics/coldChainML.service';
 
 export interface MonitoringDeviceItem {
   id: string;
@@ -312,8 +312,26 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
   // ----------------------------------------------------
   // Dynamic Real-time SVG Chart Data
   // ----------------------------------------------------
-  const yMin = -2.0;
-  const yMax = 6.0;
+  const validLogsChronological = useMemo(() => {
+    if (!telemetryLogs || telemetryLogs.length === 0) return [];
+    return [...telemetryLogs]
+      .filter((l) => isValidReading(Number(l.temperature_c)))
+      .sort((a, b) => new Date(a.recorded_at).getTime() - new Date(b.recorded_at).getTime())
+      .slice(-16);
+  }, [telemetryLogs]);
+
+  const maxObservedTemp = useMemo(() => {
+    if (validLogsChronological.length === 0) return 0;
+    return Math.max(...validLogsChronological.map((l) => Number(l.temperature_c)));
+  }, [validLogsChronological]);
+
+  const minObservedTemp = useMemo(() => {
+    if (validLogsChronological.length === 0) return 0;
+    return Math.min(...validLogsChronological.map((l) => Number(l.temperature_c)));
+  }, [validLogsChronological]);
+
+  const yMin = minObservedTemp < 0 ? Math.min(-2.0, Math.floor(minObservedTemp)) : 0.0;
+  const yMax = maxObservedTemp > 35.0 || dangerThreshold > 35.0 ? 60.0 : 35.0;
   const chartHeight = 220;
   const chartWidth = 760;
   const originX = 45;
@@ -321,47 +339,65 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
 
   const getYCoord = (temp: number) => {
     const clamped = Math.max(yMin, Math.min(yMax, temp));
-    const ratio = (clamped - yMin) / (yMax - yMin);
+    const ratio = (clamped - yMin) / (yMax - yMin || 1);
     return originY + (1 - ratio) * (chartHeight - 40);
   };
 
-  const xLabels = ['13:00', '13:15', '13:30', '13:45', '14:00', '14:15', '14:30', 'Live'];
-  const getXCoord = (index: number) => originX + (index / (xLabels.length - 1)) * (chartWidth - originX - 20);
-
-  const hasChartData = Boolean(telemetryLogs && telemetryLogs.length > 0);
-
-  // Helper to extract series strictly from telemetry logs
-  const getDeviceSeries = useCallback((dev: MonitoringDeviceItem, index: number) => {
-    if (!telemetryLogs || telemetryLogs.length === 0) return [];
-    
-    // In multi-device setups, if logs specify device_id, match them; otherwise render the device's recorded history
-    const matchingLogs = telemetryLogs.filter((l) => {
-      if ((l as { device_id?: string }).device_id) {
-        return (l as { device_id?: string }).device_id === dev.id;
-      }
-      return true;
+  const xLabels = useMemo(() => {
+    if (validLogsChronological.length === 0) return [];
+    return validLogsChronological.map((l, idx) => {
+      if (idx === validLogsChronological.length - 1) return 'Live';
+      const d = new Date(l.recorded_at);
+      return !isNaN(d.getTime())
+        ? d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false })
+        : `${idx + 1}`;
     });
+  }, [validLogsChronological]);
 
-    const targetLogs = matchingLogs.length > 0 ? matchingLogs : telemetryLogs;
-    const slice = targetLogs.slice(0, 8).reverse();
-    return slice.map((l) => Number(l.temperature_c));
-  }, [telemetryLogs]);
+  const getXCoord = useCallback(
+    (index: number, totalCount: number = Math.max(1, xLabels.length)) => {
+      if (totalCount <= 1) return originX + (chartWidth - originX - 20) / 2;
+      return originX + (index / (totalCount - 1)) * (chartWidth - originX - 20);
+    },
+    [xLabels.length]
+  );
+
+  const hasChartData = validLogsChronological.length > 0;
+
+  // Helper to extract series strictly from valid real-time telemetry logs
+  const getDeviceSeries = useCallback(
+    (dev: MonitoringDeviceItem) => {
+      if (validLogsChronological.length === 0) return [];
+      const matchingLogs = validLogsChronological.filter((l) => {
+        const logDevId = (l as { device_id?: string }).device_id;
+        if (logDevId) {
+          return logDevId === dev.id || logDevId === dev.device_code || logDevId === dev.serialNumber;
+        }
+        return true;
+      });
+      const targetLogs = matchingLogs.length > 0 ? matchingLogs : validLogsChronological;
+      return targetLogs.map((l) => Number(l.temperature_c));
+    },
+    [validLogsChronological]
+  );
 
   const buildPath = (data: number[]) => {
     if (data.length === 0) return '';
     return data
-      .map((val, idx) => `${idx === 0 ? 'M' : 'L'} ${getXCoord(idx).toFixed(1)} ${getYCoord(val).toFixed(1)}`)
+      .map(
+        (val, idx) =>
+          `${idx === 0 ? 'M' : 'L'} ${getXCoord(idx, data.length).toFixed(1)} ${getYCoord(val).toFixed(1)}`
+      )
       .join(' ');
   };
 
   const dangerY = getYCoord(dangerThreshold);
-  const targetY = getYCoord(warningThreshold);
+  const targetY = getYCoord(0.0);
 
   // Primary series for anomaly detection and overview
   const primarySeries = useMemo(() => {
-    if (!telemetryLogs || telemetryLogs.length === 0) return [];
-    return telemetryLogs.slice(0, 8).reverse().map((l) => Number(l.temperature_c));
-  }, [telemetryLogs]);
+    return validLogsChronological.map((l) => Number(l.temperature_c));
+  }, [validLogsChronological]);
 
   // Check for sharp anomalies in primary series
   const sharpJumpIndex = useMemo(() => {
@@ -1183,26 +1219,24 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
               </linearGradient>
             </defs>
 
-            {/* Gridlines & Y-Axis Labels */}
-            {[
-              { temp: 6.0, label: '+6°C' },
-              { temp: 4.0, label: '+4°C' },
-              { temp: 2.0, label: '+2°C' },
-              { temp: 0.0, label: '0°C' },
-              { temp: -2.0, label: '-2°C' },
-            ].map((g) => {
-              const y = getYCoord(g.temp);
+            {/* Dynamic Gridlines & Y-Axis Labels (0°C to 35°C / 60°C) */}
+            {(yMax === 60.0
+              ? [60, 45, 30, 15, 0]
+              : [35, 25, 15, 5, 0]
+            ).map((tempVal) => {
+              const y = getYCoord(tempVal);
+              const label = `${tempVal > 0 ? '+' : ''}${tempVal}°C`;
               return (
-                <g key={g.label}>
+                <g key={label}>
                   <line x1={originX} y1={y} x2={chartWidth - 20} y2={y} stroke="#F1F5F9" strokeWidth="1" />
                   <text x={originX - 8} y={y + 3.5} fill="#94A3B8" fontSize="10" textAnchor="end" fontFamily="inherit">
-                    {g.label}
+                    {label}
                   </text>
                 </g>
               );
             })}
 
-            {/* Threshold 4°C Line (Batas Bahaya Red Dashed) */}
+            {/* Threshold Line (Batas Bahaya Red Dashed) */}
             <line
               x1={originX}
               y1={dangerY}
@@ -1216,7 +1250,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
               Batas Bahaya &gt; {dangerThreshold.toFixed(1)}°C
             </text>
 
-            {/* Target 2.0°C Line (Batas Aman Green Dashed) */}
+            {/* Target Optimal Line (<= 0.0°C Green Dashed) */}
             <line
               x1={originX}
               y1={targetY}
@@ -1227,41 +1261,53 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
               strokeDasharray="3 3"
             />
             <text x={chartWidth - 24} y={targetY - 4} fill="#059669" fontSize="9" fontWeight="700" textAnchor="end" fontFamily="inherit">
-              Target Optimal ≤ {warningThreshold.toFixed(1)}°C
+              Target Optimal ≤ 0.0°C
             </text>
 
             {/* Zero Curve Message when no telemetry data exists */}
-            {(!hasChartData || !telemetryLogs || telemetryLogs.length === 0) && (
+            {!hasChartData && (
               <text x={chartWidth / 2} y={chartHeight / 2} fill="#94A3B8" fontSize="12" fontWeight="500" textAnchor="middle" fontFamily="inherit">
                 Belum ada rekaman telemetri palka. Menunggu transmisi data pertama dari perangkat.
               </text>
             )}
 
             {/* Series Lines rendered ONLY when real telemetry data exists */}
-            {hasChartData && telemetryLogs && telemetryLogs.length > 0 && devices.map((dev, i) => {
+            {hasChartData && devices.map((dev, i) => {
               const devId = dev.id || dev.device_code || String(i);
               if (activeDeviceIds[devId] === false) return null;
               const color = DEVICE_COLORS[i % DEVICE_COLORS.length];
-              const series = getDeviceSeries(dev, i);
+              const series = getDeviceSeries(dev);
               if (series.length === 0) return null;
               const path = buildPath(series);
               const latestIdx = series.length - 1;
-              const latestX = getXCoord(latestIdx);
+              const latestX = getXCoord(latestIdx, series.length);
               const latestY = getYCoord(series[latestIdx]);
 
               return (
                 <g key={devId}>
                   {i === 0 && series.length > 1 && (
                     <path
-                      d={`${path} L ${latestX} ${getYCoord(yMin)} L ${getXCoord(0)} ${getYCoord(yMin)} Z`}
+                      d={`${path} L ${latestX} ${getYCoord(yMin)} L ${getXCoord(0, series.length)} ${getYCoord(yMin)} Z`}
                       fill="url(#box1Grad)"
                     />
                   )}
                   {series.length > 1 && (
                     <path d={path} fill="none" stroke={color} strokeWidth={i === 0 ? "2.5" : "2"} strokeLinecap="round" strokeLinejoin="round" />
                   )}
-                  <circle cx={latestX} cy={latestY} r="4" fill={color} />
+                  <circle cx={latestX} cy={latestY} r="4" fill={color}>
+                    <title>{`${dev.name}: ${series[latestIdx].toFixed(1)}°C`}</title>
+                  </circle>
                   <circle cx={latestX} cy={latestY} r="7" fill="none" stroke={color} strokeWidth="1.5" opacity="0.6" />
+                  <text
+                    x={latestX}
+                    y={Math.max(14, latestY - 10)}
+                    fill={color}
+                    fontSize="10"
+                    fontWeight="700"
+                    textAnchor="middle"
+                  >
+                    {`${series[latestIdx].toFixed(1)}°C`}
+                  </text>
                 </g>
               );
             })}
@@ -1270,13 +1316,13 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
             {hasChartData && sharpJumpIndex !== -1 && primarySeries[sharpJumpIndex] !== undefined && (
               <g>
                 <circle
-                  cx={getXCoord(sharpJumpIndex)}
+                  cx={getXCoord(sharpJumpIndex, primarySeries.length)}
                   cy={getYCoord(primarySeries[sharpJumpIndex])}
                   r="6"
                   fill="#DC2626"
                 />
                 <circle
-                  cx={getXCoord(sharpJumpIndex)}
+                  cx={getXCoord(sharpJumpIndex, primarySeries.length)}
                   cy={getYCoord(primarySeries[sharpJumpIndex])}
                   r="10"
                   fill="none"
@@ -1285,7 +1331,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
                   opacity="0.7"
                 />
                 <rect
-                  x={getXCoord(sharpJumpIndex) - 60}
+                  x={getXCoord(sharpJumpIndex, primarySeries.length) - 60}
                   y={getYCoord(primarySeries[sharpJumpIndex]) - 24}
                   width="120"
                   height="16"
@@ -1295,7 +1341,7 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
                   strokeWidth="0.8"
                 />
                 <text
-                  x={getXCoord(sharpJumpIndex)}
+                  x={getXCoord(sharpJumpIndex, primarySeries.length)}
                   y={getYCoord(primarySeries[sharpJumpIndex]) - 12}
                   fill="#DC2626"
                   fontSize="8.5"
@@ -1308,12 +1354,19 @@ export const MonitoringView: React.FC<MonitoringViewProps> = ({
               </g>
             )}
 
-            {/* X-Axis Tick Labels */}
-            {xLabels.map((xl, i) => (
-              <text key={xl} x={getXCoord(i)} y={232} fill="#64748B" fontSize="10.5" textAnchor="middle" fontFamily="inherit">
-                {xl}
-              </text>
-            ))}
+            {/* Real-Time X-Axis Tick Labels */}
+            {xLabels.map((xl, i) => {
+              const showTick =
+                i === 0 ||
+                i === xLabels.length - 1 ||
+                i % Math.max(1, Math.floor(xLabels.length / 6)) === 0;
+              if (!showTick) return null;
+              return (
+                <text key={`${xl}-${i}`} x={getXCoord(i, xLabels.length)} y={232} fill="#64748B" fontSize="10.5" textAnchor="middle" fontFamily="inherit">
+                  {xl}
+                </text>
+              );
+            })}
           </svg>
         </div>
       </div>

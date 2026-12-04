@@ -148,9 +148,11 @@ unsigned long lastWifiReconnectMs = 0;
 unsigned long lastSdRetryMs    = 0;
 unsigned long lastLcdHardResyncMs = 0;
 unsigned long lastClaimPollMs  = 0;
+unsigned long lastHttpsSyncMs  = 0;
 bool handshakeSent             = false;
 constexpr unsigned long LCD_HARD_RESYNC_INTERVAL_MS = 60000; // 60 detik hard resync 4-bit
 constexpr unsigned long CLAIM_POLL_INTERVAL_MS      = 4000;  // 4 detik polling claim-status
+constexpr unsigned long HTTPS_SYNC_INTERVAL_MS      = 15000; // 15 detik sync HTTPS DB saat MQTT aktif
 constexpr char NVS_AUTH_NS[] = "tembox_auth";
 uint8_t activeLcdAddr = 0x27;
 const unsigned long PIN_ROTATE_INTERVAL_MS = 300000; // 5 menit (300.000 ms)
@@ -363,6 +365,11 @@ void pollClaimStatus() {
         sec.trim();
         if (sec.length() > 0) {
           saveHmacSecretToNvs(sec);
+          printLcdLine(0, "Pairing Berhasil");
+          printLcdLine(1, "Menghubungkan...");
+          delay(1500);
+          lcdPage = 0;
+          lastLcdSwitchMs = millis();
           renderLcdPage();
         }
       }
@@ -948,24 +955,35 @@ void syncJsonlQueue() {
 // ============================================================================
 // WI-FI OTOMATIS + WIFIMANAGER + RESET TOMBOL BOOT 5 DETIK
 // ============================================================================
+void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  switch (event) {
+    case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+      Serial.printf("[WiFi] Terhubung! IP: %s | RSSI: %d dBm\n",
+                    WiFi.localIP().toString().c_str(), WiFi.RSSI());
+      break;
+    case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+      Serial.printf("[WiFi] Terputus (reason: %u), auto-reconnect aktif...\n",
+                    static_cast<unsigned int>(info.wifi_sta_disconnected.reason));
+      break;
+    default:
+      break;
+  }
+}
+
 void connectWiFi() {
-  // Inisialisasi Wi-Fi & batasi daya pancar agar tegangan USB tidak drop (tanpa menghapus NVS)
+  // Inisialisasi Wi-Fi stabil (tanpa sleep & tanpa cleanConnect yang memutus sesi)
+  WiFi.onEvent(onWiFiEvent);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
-  WiFi.setTxPower(WIFI_POWER_15dBm);
+  WiFi.setTxPower(WIFI_POWER_17dBm);
   delay(200);
+
+  printLcdLine(0, "ICE-TEMBOX v2.0");
+  printLcdLine(1, "Konek Wi-Fi...");
 
   // 1. Jika DEFAULT_WIFI_SSID diisi, coba koneksi langsung selama 8 detik
   if (strlen(DEFAULT_WIFI_SSID) > 0) {
-    if (lcdPtr) {
-      lcdPtr->clear();
-      lcdPtr->setCursor(0, 0);
-      lcdPtr->print("Konek Wi-Fi...");
-      lcdPtr->setCursor(0, 1);
-      lcdPtr->print(String(DEFAULT_WIFI_SSID).substring(0, 16));
-    }
-
     WiFi.begin(DEFAULT_WIFI_SSID, DEFAULT_WIFI_PASS);
     unsigned long startWait = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - startWait < WIFI_CONNECT_TIMEOUT_MS) {
@@ -981,31 +999,28 @@ void connectWiFi() {
   }
 
   // 2. WiFiManager dengan Portal Timeout 120 detik (AP: TEMBOX-SETUP)
-  isWifiSetupMode = true;
-  if (lcdPtr) {
-    lcdPtr->clear();
-    lcdPtr->setCursor(0, 0);
-    lcdPtr->print("AP: TEMBOX-SETUP");
-    lcdPtr->setCursor(0, 1);
-    lcdPtr->print("IP: 192.168.4.1");
-  }
-
-  wm.setCleanConnect(true);
+  wm.setCleanConnect(false);
   wm.setConnectRetries(3);
   wm.setConfigPortalTimeout(120);
   wm.setConnectTimeout(15);
   wm.setAPCallback([](WiFiManager* myWiFiManager) {
-    setRgbColor(0, 0, 255);
+    isWifiSetupMode = true;
+    setRgbColor(0, 0, 1);
+    printLcdLine(0, "Setup Wi-Fi Dulu");
+    printLcdLine(1, "AP: TEMBOX-SETUP");
+    Serial.println("[WiFiManager] Hubungkan HP ke Wi-Fi TEMBOX-SETUP lalu buka 192.168.4.1");
   });
 
   bool connected = wm.autoConnect("TEMBOX-SETUP");
   isWifiSetupMode = false;
 
   if (connected) {
-    WiFi.setTxPower(WIFI_POWER_15dBm);
+    WiFi.setSleep(false);
+    WiFi.setAutoReconnect(true);
+    WiFi.setTxPower(WIFI_POWER_17dBm);
     Serial.printf("[WiFiManager] Terhubung! IP: %s\n", WiFi.localIP().toString().c_str());
   } else {
-    Serial.println("[WiFiManager] Timeout 180s. Lanjut mode Offline MicroSD Logging.");
+    Serial.println("[WiFiManager] Timeout 120s. Lanjut mode Offline MicroSD Logging.");
   }
 }
 
@@ -1146,54 +1161,45 @@ void renderLcdPage() {
   if (!lcdPtr) return;
   lcdPtr->display();
   lcdPtr->backlight();
+
+  // Tahap 4A: Mode Pairing (tampilkan Device ID & PIN 6 digit dengan jelas)
+  if (!isPaired || savedHmacSecret.length() == 0) {
+    printLcdLine(0, "ID: " + deviceId);
+    printLcdLine(1, "PIN: " + pairingPin);
+    return;
+  }
+
+  // Tahap 4B: Mode Operasional Utama (rotasi 2 halaman presisi 16 karakter)
   if (lcdPage == 0) {
     if (sensorValid) {
       char line1[17];
-      snprintf(line1, sizeof(line1), "SUHU: %+.1f C", currentTemp);
+      snprintf(line1, sizeof(line1), "Suhu: %+.1f C", currentTemp);
       printLcdLine(0, String(line1));
     } else {
-      printLcdLine(0, "SUHU: SENSOR ERR");
+      printLcdLine(0, "Suhu: SENSOR ERR");
     }
     printLcdLine(1, "Status: " + insulationStatus);
-  } else if (lcdPage == 1) {
-    printLcdLine(0, "ID: " + deviceId);
-    String wifiStr = (WiFi.status() == WL_CONNECTED) ? "WIFI:OK" : "OFFLINE";
-    String sdStr = sdReady ? "SD:OK" : "SD:NO";
-    String line2 = isPaired
-      ? (wifiStr + "  " + sdStr)
-      : ("PIN:" + pairingPin + " " + (WiFi.status() == WL_CONNECTED ? "ON" : "OF"));
-    printLcdLine(1, line2);
-  } else if (lcdPage == 2) {
-    char batLine1[17];
-    snprintf(batLine1, sizeof(batLine1), "BAT:%.1fV %d%%", batteryVoltage, batteryPercent);
-    printLcdLine(0, String(batLine1));
-
-    String chgStr = (batteryStatus == "FULL")
-      ? "CHG:PENUH"
-      : (batteryStatus == "CHG")
-        ? "CHG:ISI"
-        : "CHG:NORM";
-    String sdStr = sdReady ? "SD:OK" : "SD:NO";
-    printLcdLine(1, chgStr + " " + sdStr);
   } else {
+    char timeLine[17];
+    String sdStr = sdReady ? "SD:OK" : "SD:NO";
     RtcDateTime dt = rtc.GetDateTime();
-    if (dt.Year() < 2025) {
-      unsigned long totalSec = millis() / 1000UL;
-      unsigned long hrs = totalSec / 3600UL;
-      unsigned long mins = (totalSec % 3600UL) / 60UL;
-      unsigned long secs = totalSec % 60UL;
-      char upBuf[17];
-      snprintf(upBuf, sizeof(upBuf), "UPTIME: %02lu:%02lu:%02lu", hrs, mins, secs);
-      printLcdLine(0, "RTC BELUM SET");
-      printLcdLine(1, String(upBuf));
+    if (dt.Year() >= 2025 && dt.Year() <= 2035) {
+      snprintf(timeLine, sizeof(timeLine), "%02u:%02u WIB %s", dt.Hour(), dt.Minute(), sdStr.c_str());
     } else {
-      char timeBuf[17];
-      char dateBuf[17];
-      snprintf(timeBuf, sizeof(timeBuf), "JAM: %02u:%02u:%02u", dt.Hour(), dt.Minute(), dt.Second());
-      snprintf(dateBuf, sizeof(dateBuf), "TGL: %02u/%02u/%04u", dt.Day(), dt.Month(), dt.Year());
-      printLcdLine(0, String(timeBuf));
-      printLcdLine(1, String(dateBuf));
+      time_t nowSec = time(nullptr);
+      if (nowSec > 1700000000L) {
+        struct tm timeinfo;
+        localtime_r(&nowSec, &timeinfo);
+        snprintf(timeLine, sizeof(timeLine), "%02d:%02d WIB %s", timeinfo.tm_hour, timeinfo.tm_min, sdStr.c_str());
+      } else {
+        snprintf(timeLine, sizeof(timeLine), "--:-- WIB %s", sdStr.c_str());
+      }
     }
+    printLcdLine(0, String(timeLine));
+
+    char batLine[17];
+    snprintf(batLine, sizeof(batLine), "Bat: %.1fV (%d%%)", batteryVoltage, batteryPercent);
+    printLcdLine(1, String(batLine));
   }
 }
 
@@ -1255,8 +1261,20 @@ void hardResyncLcd4Bit() {
   }
   sendLcdI2cResetNibble(activeLcdAddr, 0x20);
   delay(5);
-  Wire.setClock(50000);
-  Wire.setTimeOut(100);
+}
+
+void initLcdSafe() {
+  if (!lcdPtr) return;
+  Wire.setClock(10000);
+  Wire.setTimeOut(150);
+  delay(50);
+  hardResyncLcd4Bit();
+  lcdPtr->init();
+  Wire.setClock(10000);
+  Wire.setTimeOut(150);
+  lcdPtr->backlight();
+  lcdPtr->clear();
+  delay(50);
 }
 
 // ============================================================================
@@ -1281,9 +1299,12 @@ void setup() {
   pinMode(PIN_BOOT_BTN, INPUT_PULLUP);
   pinMode(PIN_BAT_ADC, INPUT);
 
+  // Jeda stabilisasi daya baterai & step-down sebelum inisialisasi I2C LCD
+  delay(800);
+
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
-  Wire.setClock(50000);
-  Wire.setTimeOut(100);
+  Wire.setClock(10000);
+  Wire.setTimeOut(150);
 
   uint8_t lcdAddr = 0x27;
   bool found0x27 = false;
@@ -1320,15 +1341,20 @@ void setup() {
   Serial.printf("[LCD] Menggunakan alamat I2C: 0x%02X\n", activeLcdAddr);
 
   lcdPtr = new LiquidCrystal_I2C(activeLcdAddr, 16, 2);
-  delay(150);
-  hardResyncLcd4Bit();
-  lcdPtr->begin(16, 2);
-  delay(150);
-  lcdPtr->backlight();
-  lcdPtr->clear();
-  delay(150);
+  initLcdSafe();
 
-  showWelcomeScreen();
+  // Tahap 1: Layar Selamat Datang Instan (2 detik) + progres booting
+  printLcdLine(0, "Selamat Datang");
+  printLcdLine(1, "di ICE-TEMBOX");
+  setRgbColor(0, 1, 0);
+  digitalWrite(PIN_BUZZER, HIGH);
+  delay(80);
+  digitalWrite(PIN_BUZZER, LOW);
+  delay(1920);
+  setRgbColor(0, 0, 0);
+
+  printLcdLine(0, "ICE-TEMBOX v2.0");
+  printLcdLine(1, "Menyiapkan...");
 
   initDeviceIdentity();
   sensors.begin();
@@ -1341,19 +1367,31 @@ void setup() {
   initRtc();
   initMicroSd();
 
+  // Tahap 2: Koneksi Wi-Fi & Panduan Setup Otomatis
   connectWiFi();
-  if (WiFi.status() == WL_CONNECTED && lcdPtr) {
-    lcdPtr->display();
-    lcdPtr->backlight();
-  }
-  syncNtpAndRtc();
-  if (WiFi.status() == WL_CONNECTED && savedHmacSecret.length() == 0) {
-    sendPairingHandshake();
-  }
-  initMqtt();
+  initLcdSafe();
 
   readTemperatureSensor();
   readBatterySensor();
+
+  // Tahap 3: Sinkronisasi Waktu NTP & Validasi Status HMAC
+  if (WiFi.status() == WL_CONNECTED) {
+    printLcdLine(0, "Wi-Fi Terhubung");
+    printLcdLine(1, "Sinkron Waktu...");
+    syncNtpAndRtc();
+
+    printLcdLine(0, "Wi-Fi Terhubung");
+    printLcdLine(1, "Validasi HMAC...");
+    if (savedHmacSecret.length() > 0) {
+      sendTelemetryPayload(currentTemp, getIsoTimestamp(), insulationStatus, false);
+    }
+
+    if (savedHmacSecret.length() == 0) {
+      sendPairingHandshake();
+    }
+  }
+
+  initMqtt();
   renderLcdPage();
 
   lastSensorReadMs    = millis();
@@ -1403,10 +1441,10 @@ void loop() {
     readBatterySensor();
   }
 
-  // 4. Pergantian layar LCD 16x2 setiap 4 detik tanpa delay() blocking (4 halaman)
+  // 4. Pergantian layar LCD 16x2 setiap 4 detik tanpa delay() blocking (2 halaman)
   if (now - lastLcdSwitchMs >= LCD_SWITCH_INTERVAL_MS) {
     lastLcdSwitchMs = now;
-    lcdPage = (lcdPage + 1) % 4;
+    lcdPage = (lcdPage + 1) % 2;
     renderLcdPage();
   }
 
@@ -1448,7 +1486,11 @@ void loop() {
           mqttPublishWithAck(mqttAlertTopic, liveJson, 1, 0);
         }
       }
-      httpSent = sendTelemetryPayload(currentTemp, ts, insulationStatus, false);
+      // Saat MQTT aktif, sinkronkan HTTPS ke DB tiap 15 detik agar TLS tidak membebani Wi-Fi tiap 3 detik
+      if (!mqttConnected || (now - lastHttpsSyncMs >= HTTPS_SYNC_INTERVAL_MS)) {
+        lastHttpsSyncMs = now;
+        httpSent = sendTelemetryPayload(currentTemp, ts, insulationStatus, false);
+      }
     } else if (wifiOnline && !timeOk) {
       Serial.println("[NTP] Menunggu waktu valid sebelum kirim ke server, data disimpan ke /queue.jsonl...");
     }

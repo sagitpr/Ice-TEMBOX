@@ -37,8 +37,8 @@ export const DashboardCards: React.FC<DashboardCardsProps> = ({
   sdStatus = '--',
 }) => {
   const isOnline = systemConnected;
-  const isAman = tempStatus === 'Aman';
-  const isBahaya = tempStatus === 'Bahaya';
+  const isAman = tempStatus === 'Aman' || tempStatus === 'Optimal';
+  const isBahaya = tempStatus === 'Bahaya' || tempStatus === 'Sensor Terputus / Error';
   const isWaspada = tempStatus === 'Waspada';
 
   return (

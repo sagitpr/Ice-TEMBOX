@@ -1,7 +1,11 @@
 'use client';
 
 import { useEffect } from 'react';
-import { runColdChainML, type AnomalyType } from '../modules/analytics/coldChainML.service';
+import {
+  isValidReading,
+  runColdChainML,
+  type AnomalyType,
+} from '../modules/analytics/coldChainML.service';
 import { useTemboxContext, type TelemetryLogItem } from '../context/TemboxProvider';
 
 export type { TelemetryLogItem };
@@ -130,16 +134,27 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
   let ambientTempVal: number | null = null;
   let tempDiffVal: number | null = null;
 
-  if (telemetryLogs.length > 0 && currentTempNum !== null) {
-    const temps = telemetryLogs.map((l) => Number(l.temperature_c)).filter((n) => !isNaN(n));
-    if (temps.length > 0) {
-      const min = Math.min(...temps);
-      const max = Math.max(...temps);
+  if (currentTempNum !== null && currentTempNum <= -100) {
+    tempStatusText = 'Sensor Terputus / Error';
+    conditionText = 'Sensor Error';
+  } else if (telemetryLogs.length > 0 && currentTempNum !== null) {
+    // Filter out implausible / glitch readings (< -15°C or >= 85°C) when computing Min/Max
+    const validTemps = telemetryLogs
+      .map((l) => Number(l.temperature_c))
+      .filter((n) => isValidReading(n));
+    if (validTemps.length > 0) {
+      const min = Math.min(...validTemps);
+      const max = Math.max(...validTemps);
       minTempStr = `${min > 0 ? '+' : ''}${min.toFixed(1)}°`;
       maxTempStr = `${max > 0 ? '+' : ''}${max.toFixed(1)}°`;
     }
 
-    const prediction = runColdChainML(telemetryLogs);
+    const prediction = runColdChainML(
+      telemetryLogs,
+      undefined,
+      settings.warnThreshold,
+      settings.critThreshold
+    );
     deltaPerHourStr = prediction.decayRateFormatted;
     iceRemainingStr = prediction.timeToThresholdFormatted;
     conditionText = prediction.iceCondition;
@@ -152,17 +167,25 @@ export function useTelemetryRealtime(initialDeviceCode: string | null = null): T
     ambientTempVal = prediction.ambientTemp;
     tempDiffVal = prediction.tempDiffAmbient;
 
-    if (currentTempNum > settings.critThreshold) {
-      tempStatusText = 'Bahaya';
-    } else if (currentTempNum > settings.warnThreshold) {
+    if (!isValidReading(currentTempNum)) {
+      tempStatusText = 'Sensor Terputus / Error';
+    } else if (currentTempNum <= 0.0) {
+      tempStatusText = 'Optimal';
+    } else if (currentTempNum <= settings.warnThreshold) {
+      tempStatusText = 'Aman';
+    } else if (currentTempNum <= settings.critThreshold) {
       tempStatusText = 'Waspada';
     } else {
-      tempStatusText = 'Aman';
+      tempStatusText = 'Bahaya';
     }
   }
 
   const currentTempFormatted =
-    currentTempNum !== null ? `${currentTempNum > 0 ? '+' : ''}${currentTempNum.toFixed(1)} °C` : '-- °C';
+    currentTempNum === null
+      ? '-- °C'
+      : currentTempNum <= -100
+        ? 'ERR (-127°C)'
+        : `${currentTempNum > 0 ? '+' : ''}${currentTempNum.toFixed(1)} °C`;
 
   return {
     currentTemp: currentTempFormatted,

@@ -17,15 +17,22 @@ export interface TelemetryPoint {
 
 export type AnomalyType = 'OPTIMAL' | 'NATURAL_MELT' | 'HATCH_OPEN' | 'SENSOR_ANOMALY';
 
+export type IceConditionLabel =
+  | 'Beku Padat'
+  | 'Padat Terjaga'
+  | 'Mulai Melunak'
+  | 'Mencair Cepat'
+  | 'Menunggu Data';
+
 export interface ColdChainPrediction {
   currentTemp: number | null;
   ambientTemp: number | null;
   tempDiffAmbient: number | null;
   decayRatePerHour: number; // in °C/hour
-  decayRateFormatted: string; // e.g. "+0.2°C/jam"
+  decayRateFormatted: string; // e.g. "+0.1°C/jam"
   predictedHoursRemaining: number | null;
   timeToThresholdFormatted: string; // e.g. "Est. 38 jam 15 mnt"
-  iceCondition: 'Beku' | 'Padat' | 'Mulai Mencair' | 'Mencair Cepat' | 'Menunggu Data';
+  iceCondition: IceConditionLabel;
   anomalyType: AnomalyType;
   anomalyLabel: string; // 'Optimal' | 'Pencairan Alami' | 'Indikasi Palka Terbuka' | 'Anomali Sensor'
   anomalyCount: number;
@@ -46,26 +53,26 @@ const DEFAULT_AMBIENT_TEMP = 30.0;
  */
 export function isValidReading(temp: number): boolean {
   if (typeof temp !== 'number' || isNaN(temp)) return false;
-  // DS18B20 error codes: -127°C (CRC/disconnection error), 85°C (power-on reset glitch)
-  if (temp <= -100 || temp >= 80) return false;
-  // Physical boundary for marine cooler box: -40°C to +50°C
-  return temp >= -40 && temp <= 50;
+  // Filter DS18B20 error codes (-127°C, 85°C power-on reset) & implausible cooler spikes (<-15°C or >85°C)
+  if (temp < -15.0 || temp >= 85.0) return false;
+  return true;
 }
 
 /**
- * Predicts thermal decay and estimates remaining ice endurance until hazard threshold (4.0°C).
- * Uses robust Weighted Least Squares (WLS) linear regression on recent valid points,
- * combined with Newton's Law of Cooling against ambient outdoor temperature.
+ * Predicts thermal decay and estimates remaining ice endurance until hazard threshold.
+ * Uses robust Weighted Least Squares (WLS) linear regression on recent valid points.
  */
 export function predictThermalDecay(
   points: TelemetryPoint[],
-  ambientTemp: number = DEFAULT_AMBIENT_TEMP
+  ambientTemp: number = DEFAULT_AMBIENT_TEMP,
+  warnThreshold: number = 2.0,
+  critThreshold: number = CRITICAL_TEMP_THRESHOLD
 ): {
   currentTemp: number | null;
   decayRatePerHour: number;
   predictedHoursRemaining: number | null;
   timeToThresholdFormatted: string;
-  iceCondition: 'Beku' | 'Padat' | 'Mulai Mencair' | 'Mencair Cepat' | 'Menunggu Data';
+  iceCondition: IceConditionLabel;
 } {
   // Sort points chronologically (oldest to newest)
   const validPoints = points
@@ -85,83 +92,96 @@ export function predictThermalDecay(
   const latestPoint = validPoints[validPoints.length - 1];
   const currentTemp = Number(latestPoint.temperature_c);
 
-  // If already at or above critical threshold
-  if (currentTemp >= CRITICAL_TEMP_THRESHOLD) {
+  const classifyIce = (t: number): IceConditionLabel => {
+    if (t <= 0.0) return 'Beku Padat';
+    if (t <= warnThreshold) return 'Padat Terjaga';
+    if (t <= critThreshold) return 'Mulai Melunak';
+    return 'Mencair Cepat';
+  };
+
+  // Compute real ΔT rate (°C/hour) from recent valid points
+  let realSlopePerHour = 0.0;
+  if (validPoints.length >= 2) {
+    const recentPoints = validPoints.slice(-25);
+    const tLatest = new Date(recentPoints[recentPoints.length - 1].recorded_at).getTime();
+
+    let sumW = 0;
+    let sumWX = 0;
+    let sumWY = 0;
+    let sumWXX = 0;
+    let sumWXY = 0;
+
+    for (let i = 0; i < recentPoints.length; i++) {
+      const p = recentPoints[i];
+      const t = new Date(p.recorded_at).getTime();
+      const xHours = (t - tLatest) / (1000 * 3600);
+      const y = Number(p.temperature_c);
+      const w = Math.exp(xHours / 2.0);
+      sumW += w;
+      sumWX += w * xHours;
+      sumWY += w * y;
+      sumWXX += w * xHours * xHours;
+      sumWXY += w * xHours * y;
+    }
+
+    const denominator = sumW * sumWXX - sumWX * sumWX;
+    if (Math.abs(denominator) > 1e-9) {
+      realSlopePerHour = (sumW * sumWXY - sumWX * sumWY) / denominator;
+    }
+  }
+
+  const clampedRealRate = Math.max(-5.0, Math.min(5.0, Number(realSlopePerHour.toFixed(1))));
+
+  // If already above critical threshold, compute actual breach duration from telemetry history
+  if (currentTemp > critThreshold) {
+    let breachStartMs = new Date(latestPoint.recorded_at).getTime();
+    for (let i = validPoints.length - 1; i >= 0; i--) {
+      if (Number(validPoints[i].temperature_c) > critThreshold) {
+        breachStartMs = new Date(validPoints[i].recorded_at).getTime();
+      } else {
+        break;
+      }
+    }
+    const breachMins = Math.max(0, Math.round((new Date(latestPoint.recorded_at).getTime() - breachStartMs) / 60000));
+    const breachLabel =
+      breachMins >= 60
+        ? `Batas Terlampaui (${Math.floor(breachMins / 60)} jam ${breachMins % 60} mnt)`
+        : `Batas Terlampaui (${breachMins} mnt)`;
+
     return {
       currentTemp,
-      decayRatePerHour: 0.8,
+      decayRatePerHour: clampedRealRate,
       predictedHoursRemaining: 0,
-      timeToThresholdFormatted: 'Batas Terlampaui (0 jam)',
+      timeToThresholdFormatted: breachLabel,
       iceCondition: 'Mencair Cepat',
     };
   }
 
-  // If only 1 valid data point exists, estimate based on physical thermal mass of 50mm PU cooler box
   if (validPoints.length === 1) {
-    const diffToCrit = CRITICAL_TEMP_THRESHOLD - currentTemp;
-    const estimatedHours = Math.max(8, Math.min(72, Math.round(diffToCrit * 12)));
+    const diffToCrit = critThreshold - currentTemp;
+    const estimatedHours = Math.max(4, Math.min(72, Math.round(diffToCrit * 12)));
     return {
       currentTemp,
       decayRatePerHour: 0.1,
       predictedHoursRemaining: estimatedHours,
       timeToThresholdFormatted: `Est. ${estimatedHours} jam`,
-      iceCondition: currentTemp < -1.0 ? 'Beku' : currentTemp <= 1.5 ? 'Padat' : 'Mulai Mencair',
+      iceCondition: classifyIce(currentTemp),
     };
   }
 
-  // Perform Weighted Least Squares (WLS) regression over the last N points (up to 25 points)
-  const recentPoints = validPoints.slice(-25);
-  const tLatest = new Date(recentPoints[recentPoints.length - 1].recorded_at).getTime();
-
-  let sumW = 0;
-  let sumWX = 0;
-  let sumWY = 0;
-  let sumWXX = 0;
-  let sumWXY = 0;
-
-  for (let i = 0; i < recentPoints.length; i++) {
-    const p = recentPoints[i];
-    const t = new Date(p.recorded_at).getTime();
-    const xHours = (t - tLatest) / (1000 * 3600); // hours relative to latest (<= 0)
-    const y = Number(p.temperature_c);
-
-    // Exponential weighting: recent points have higher significance (half-life of 2 hours)
-    const w = Math.exp(xHours / 2.0);
-
-    sumW += w;
-    sumWX += w * xHours;
-    sumWY += w * y;
-    sumWXX += w * xHours * xHours;
-    sumWXY += w * xHours * y;
-  }
-
-  const denominator = sumW * sumWXX - sumWX * sumWX;
-  let slopePerHour = 0.1; // default fallback rate in °C/hour
-
-  if (Math.abs(denominator) > 1e-9) {
-    slopePerHour = (sumW * sumWXY - sumWX * sumWY) / denominator;
-  }
-
-  // Apply Newton cooling physical bounds:
-  // Thermal conductivity of marine insulated cooler with ratio 1:1 ice gives typical decay of 0.05°C/hr to 1.5°C/hr
   const effectiveAmbient = ambientTemp > currentTemp ? ambientTemp : DEFAULT_AMBIENT_TEMP;
   const thermalGradient = effectiveAmbient - currentTemp;
-
-  // If slope is negative (cooling) or near zero, use steady-state insulation decay
-  let effectiveSlope = slopePerHour;
+  let effectiveSlope = realSlopePerHour;
   if (effectiveSlope < 0.02) {
-    // When sub-zero, phase change enthalpy keeps temperature near 0°C with minimal slope
     effectiveSlope = Math.max(0.04, Math.min(0.25, thermalGradient * 0.005));
   } else if (effectiveSlope > 3.0) {
-    effectiveSlope = 3.0; // clamp extreme bursts to 3.0°C/hr
+    effectiveSlope = 3.0;
   }
 
-  // Calculate Time to Threshold (hours until temperature hits 4.0°C)
-  const deltaTempRemaining = CRITICAL_TEMP_THRESHOLD - currentTemp;
+  const deltaTempRemaining = critThreshold - currentTemp;
   const rawHoursRemaining = deltaTempRemaining / effectiveSlope;
   const clampedHours = Math.max(0.5, Math.min(96, rawHoursRemaining));
 
-  // Format into "Est. X jam Y mnt"
   const totalMinutes = Math.round(clampedHours * 60);
   const hoursPart = Math.floor(totalMinutes / 60);
   const minutesPart = totalMinutes % 60;
@@ -171,24 +191,12 @@ export function predictThermalDecay(
     formattedTime += ` ${minutesPart} mnt`;
   }
 
-  // Determine ice physical condition
-  let iceCondition: 'Beku' | 'Padat' | 'Mulai Mencair' | 'Mencair Cepat' | 'Menunggu Data' = 'Padat';
-  if (currentTemp < -1.5) {
-    iceCondition = 'Beku';
-  } else if (currentTemp <= 1.5) {
-    iceCondition = 'Padat';
-  } else if (currentTemp <= 3.8) {
-    iceCondition = 'Mulai Mencair';
-  } else {
-    iceCondition = 'Mencair Cepat';
-  }
-
   return {
     currentTemp,
-    decayRatePerHour: Number(effectiveSlope.toFixed(2)),
+    decayRatePerHour: clampedRealRate,
     predictedHoursRemaining: Number(clampedHours.toFixed(1)),
     timeToThresholdFormatted: formattedTime,
-    iceCondition,
+    iceCondition: classifyIce(currentTemp),
   };
 }
 
@@ -376,9 +384,11 @@ export function calculateFreshnessScore(points: TelemetryPoint[]): {
  */
 export function runColdChainML(
   points: TelemetryPoint[],
-  ambientTemp: number = DEFAULT_AMBIENT_TEMP
+  ambientTemp: number = DEFAULT_AMBIENT_TEMP,
+  warnThreshold: number = 2.0,
+  critThreshold: number = CRITICAL_TEMP_THRESHOLD
 ): ColdChainPrediction {
-  const decay = predictThermalDecay(points, ambientTemp);
+  const decay = predictThermalDecay(points, ambientTemp, warnThreshold, critThreshold);
   const anomaly = detectAnomalies(points);
   const freshness = calculateFreshnessScore(points);
 
@@ -391,7 +401,7 @@ export function runColdChainML(
     ambientTemp: Number(ambientTemp.toFixed(1)),
     tempDiffAmbient: tempDiff,
     decayRatePerHour: decay.decayRatePerHour,
-    decayRateFormatted: `+${decay.decayRatePerHour.toFixed(1)}°C/jam`,
+    decayRateFormatted: `${decay.decayRatePerHour >= 0 ? '+' : ''}${decay.decayRatePerHour.toFixed(1)}°C/jam`,
     predictedHoursRemaining: decay.predictedHoursRemaining,
     timeToThresholdFormatted: decay.timeToThresholdFormatted,
     iceCondition: decay.iceCondition,
