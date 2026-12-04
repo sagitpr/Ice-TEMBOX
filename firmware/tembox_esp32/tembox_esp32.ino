@@ -1032,10 +1032,10 @@ void connectWiFi() {
     Serial.println("[WiFi] Gagal konek ke DEFAULT_WIFI_SSID, lanjut ke WiFiManager.");
   }
 
-  // 2. WiFiManager dengan Portal Timeout 120 detik (AP: TEMBOX-SETUP)
+  // 2. WiFiManager dengan Portal Timeout 300 detik (AP: TEMBOX-SETUP)
   wm.setCleanConnect(false);
   wm.setConnectRetries(3);
-  wm.setConfigPortalTimeout(120);
+  wm.setConfigPortalTimeout(300);
   wm.setConnectTimeout(15);
   wm.setAPCallback([](WiFiManager* myWiFiManager) {
     isWifiSetupMode = true;
@@ -1205,10 +1205,18 @@ void renderLcdPage() {
   lcdPtr->display();
   lcdPtr->backlight();
 
-  // Tahap 4A: Mode Pairing (tampilkan Device ID & PIN 6 digit hanya jika belum paired)
+  // Tahap 4A: Mode Pairing (tampilkan Device ID & PIN hanya jika Wi-Fi terhubung & handshake sukses)
   if (!isPaired) {
-    printLcdLine(0, "ID: " + deviceId);
-    printLcdLine(1, "PIN: " + pairingPin);
+    if (WiFi.status() != WL_CONNECTED) {
+      printLcdLine(0, "Wi-Fi Belum Set");
+      printLcdLine(1, "Tahan BOOT 5 dtk");
+    } else if (!handshakeSent) {
+      printLcdLine(0, "Wi-Fi Terhubung");
+      printLcdLine(1, "Konek Server...");
+    } else {
+      printLcdLine(0, "ID: " + deviceId);
+      printLcdLine(1, "PIN: " + pairingPin);
+    }
     return;
   }
 
