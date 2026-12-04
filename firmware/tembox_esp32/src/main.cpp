@@ -259,6 +259,8 @@ void saveHmacSecretToNvs(const String& secret) {
 }
 
 void renderLcdPage();
+void printLcdLine(uint8_t row, const char* text);
+void printLcdLine(uint8_t row, const String& text);
 
 void resetDevicePairing() {
   savedHmacSecret = "";
@@ -1145,16 +1147,18 @@ String sanitizeAsciiLcd(const String& text) {
   return clean;
 }
 
-void printLcdLine(uint8_t row, const String& text) {
+void printLcdLine(uint8_t row, const char* text) {
   if (!lcdPtr) return;
-  String clean = sanitizeAsciiLcd(text);
+  String clean = sanitizeAsciiLcd(text ? String(text) : String(""));
   char buf[17];
   snprintf(buf, sizeof(buf), "%-16.16s", clean.c_str());
   lcdPtr->setCursor(0, row);
   lcdPtr->print(buf);
-  if (row == 0) {
-    delay(2);
-  }
+  delay(2);
+}
+
+void printLcdLine(uint8_t row, const String& text) {
+  printLcdLine(row, text.c_str());
 }
 
 void renderLcdPage() {
