@@ -24,6 +24,7 @@ export const App: React.FC<{ onNavigate?: (view: string) => void }> = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loadAtmosphere, setLoadAtmosphere] = useState(false);
   const [loadHeroVideo, setLoadHeroVideo] = useState(false);
+  const [heroVideoReady, setHeroVideoReady] = useState(false);
   const heroVideoRef = useRef<HTMLVideoElement | null>(null);
   const { user, isAuthenticated, logout } = useAuthSession();
 
@@ -136,6 +137,8 @@ export const App: React.FC<{ onNavigate?: (view: string) => void }> = () => {
             objectPosition: '72% 52%',
             zIndex: 0,
             pointerEvents: 'none',
+            opacity: heroVideoReady ? 0 : 1,
+            transition: 'opacity 0.6s ease',
           }}
         />
 
@@ -149,7 +152,9 @@ export const App: React.FC<{ onNavigate?: (view: string) => void }> = () => {
             playsInline
             preload="none"
             poster="/hero-boat.jpg"
-            className="hero-video absolute inset-0 w-full h-full object-cover -z-10"
+            onCanPlay={() => setHeroVideoReady(true)}
+            onPlaying={() => setHeroVideoReady(true)}
+            className="hero-video absolute inset-0 w-full h-full object-cover"
             style={{
               position: 'absolute',
               inset: 0,
@@ -159,7 +164,7 @@ export const App: React.FC<{ onNavigate?: (view: string) => void }> = () => {
               objectPosition: '72% 52%',
               zIndex: 0,
               pointerEvents: 'none',
-              opacity: 0.9,
+              opacity: heroVideoReady ? 1 : 0,
               transition: 'opacity 0.6s ease',
             }}
           >

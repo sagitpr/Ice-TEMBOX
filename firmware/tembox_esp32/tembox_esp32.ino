@@ -157,7 +157,7 @@ constexpr unsigned long CLAIM_POLL_INTERVAL_MS      = 4000;  // 4 detik polling 
 constexpr unsigned long HTTPS_SYNC_INTERVAL_MS      = 15000; // 15 detik sync HTTPS DB saat MQTT aktif
 constexpr char NVS_AUTH_NS[] = "tembox_auth";
 uint8_t activeLcdAddr = 0x27;
-uint32_t activeI2cFreq = 50000;
+uint32_t activeI2cFreq = 10000;
 String lastLcdLine0 = "";
 String lastLcdLine1 = "";
 const unsigned long PIN_ROTATE_INTERVAL_MS = 300000; // 5 menit (300.000 ms)
@@ -264,6 +264,7 @@ void saveHmacSecretToNvs(const String& secret) {
 }
 
 void renderLcdPage();
+void fastResyncLcd4Bit();
 void printLcdLine(uint8_t row, const char* text);
 void printLcdLine(uint8_t row, const String& text);
 
@@ -1040,6 +1041,7 @@ void connectWiFi() {
   wm.setAPCallback([](WiFiManager* myWiFiManager) {
     isWifiSetupMode = true;
     setRgbColor(0, 0, 1);
+    fastResyncLcd4Bit();
     printLcdLine(0, "Setup Wi-Fi Dulu");
     printLcdLine(1, "AP: TEMBOX-SETUP");
     Serial.println("[WiFiManager] Hubungkan HP ke Wi-Fi TEMBOX-SETUP lalu buka 192.168.4.1");
@@ -1369,7 +1371,7 @@ void setup() {
   delay(1500);
 
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
-  const uint32_t i2cFreqs[] = {50000, 100000, 10000};
+  const uint32_t i2cFreqs[] = {10000, 50000, 100000};
   uint8_t lcdAddr = 0x27;
   bool found0x27 = false;
   bool found0x3F = false;
