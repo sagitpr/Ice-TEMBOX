@@ -99,6 +99,9 @@ export function clearStoredAuthSession(): void {
       method: 'DELETE',
     }).catch(() => {});
 
+    const win = window as unknown as { __TEMBOX_DASHBOARD_STORE__?: unknown };
+    delete win.__TEMBOX_DASHBOARD_STORE__;
+
     window.dispatchEvent(new CustomEvent('tembox:auth-changed', { detail: null }));
   } catch (err) {
     console.warn('Gagal menghapus sesi auth:', err);

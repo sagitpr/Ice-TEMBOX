@@ -152,12 +152,12 @@ unsigned long lastHttpsSyncMs  = 0;
 bool handshakeSent             = false;
 bool lcdPostBootResyncDone     = false;
 unsigned long bootLoopStartMs  = 0;
-constexpr unsigned long LCD_HARD_RESYNC_INTERVAL_MS = 30000; // 30 detik auto-resync 4-bit cepat
+constexpr unsigned long LCD_HARD_RESYNC_INTERVAL_MS = 16000; // 16 detik auto-resync 4-bit cepat
 constexpr unsigned long CLAIM_POLL_INTERVAL_MS      = 4000;  // 4 detik polling claim-status
 constexpr unsigned long HTTPS_SYNC_INTERVAL_MS      = 15000; // 15 detik sync HTTPS DB saat MQTT aktif
 constexpr char NVS_AUTH_NS[] = "tembox_auth";
 uint8_t activeLcdAddr = 0x27;
-uint32_t activeI2cFreq = 10000;
+uint32_t activeI2cFreq = 20000;
 String lastLcdLine0 = "";
 String lastLcdLine1 = "";
 const unsigned long PIN_ROTATE_INTERVAL_MS = 300000; // 5 menit (300.000 ms)
@@ -264,7 +264,6 @@ void saveHmacSecretToNvs(const String& secret) {
 }
 
 void renderLcdPage();
-void fastResyncLcd4Bit();
 void printLcdLine(uint8_t row, const char* text);
 void printLcdLine(uint8_t row, const String& text);
 
@@ -1041,7 +1040,6 @@ void connectWiFi() {
   wm.setAPCallback([](WiFiManager* myWiFiManager) {
     isWifiSetupMode = true;
     setRgbColor(0, 0, 1);
-    fastResyncLcd4Bit();
     printLcdLine(0, "Setup Wi-Fi Dulu");
     printLcdLine(1, "AP: TEMBOX-SETUP");
     Serial.println("[WiFiManager] Hubungkan HP ke Wi-Fi TEMBOX-SETUP lalu buka 192.168.4.1");
@@ -1298,12 +1296,17 @@ void showWelcomeScreen() {
 void sendLcdI2cResetNibble(uint8_t addr, uint8_t nibble) {
   const uint8_t bl = 0x08; // Backlight bit
   const uint8_t en = 0x04; // Enable bit
+  uint8_t data = (nibble & 0xF0) | bl;
   Wire.beginTransmission(addr);
-  Wire.write((nibble & 0xF0) | bl | en);
+  Wire.write(data);
+  Wire.endTransmission();
+  delayMicroseconds(10);
+  Wire.beginTransmission(addr);
+  Wire.write(data | en);
   Wire.endTransmission();
   delayMicroseconds(50);
   Wire.beginTransmission(addr);
-  Wire.write((nibble & 0xF0) | bl);
+  Wire.write(data);
   Wire.endTransmission();
 }
 
@@ -1331,18 +1334,20 @@ void fastResyncLcd4Bit() {
 
 void initLcdSafe() {
   if (!lcdPtr) return;
-  lcdPtr->init(); // Reset state internal library (memanggil Wire.begin() default 100 kHz)
+  lcdPtr->init(); // Inisialisasi state internal library 1x
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
   Wire.setClock(activeI2cFreq);
   Wire.setTimeOut(150);
-  delay(50);
+  delay(20);
   hardResyncLcd4Bit();
-  lcdPtr->begin(16, 2); // Jalankan inisialisasi HD44780 2-baris penuh pada activeI2cFreq
+  lcdPtr->command(0x28); // 4-bit, 2-line, 5x8
+  lcdPtr->command(0x0C); // Display ON, cursor OFF
+  lcdPtr->command(0x06); // Entry mode increment
   lcdPtr->backlight();
   lcdPtr->clear();
   lastLcdLine0 = "";
   lastLcdLine1 = "";
-  delay(50);
+  delay(20);
 }
 
 // ============================================================================
@@ -1371,7 +1376,7 @@ void setup() {
   delay(1500);
 
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
-  const uint32_t i2cFreqs[] = {10000, 50000, 100000};
+  const uint32_t i2cFreqs[] = {20000, 40000, 100000};
   uint8_t lcdAddr = 0x27;
   bool found0x27 = false;
   bool found0x3F = false;

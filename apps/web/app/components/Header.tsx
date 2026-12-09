@@ -485,10 +485,10 @@ function DashboardHeader({
           fetchHeaderNotifications(),
         ]);
         if (!isMounted) return;
-        if (acc && acc.fullName && acc.fullName !== 'Nelayan') {
+        if (acc && acc.fullName && acc.fullName !== 'Nelayan' && acc.fullName !== 'Pengguna TEMBOX') {
           setAccountName(acc.fullName);
         }
-        if (acc && acc.email && acc.email !== 'nelayan@example.com') {
+        if (acc && acc.email && acc.email !== 'nelayan@example.com' && acc.email !== 'user@tembox.id') {
           setAccountEmail(acc.email);
         }
         setNotifications(notifList);

@@ -628,8 +628,8 @@ export const LandingBelowTheFold: React.FC = () => {
             </p>
           </div>
 
-          <div className="product-layout">
-            {/* Left: Clean Interactive Product Selector List */}
+          <div style={{ display: 'flex', flexDirection: 'column', maxWidth: '760px' }}>
+            {/* Clean Interactive Product Selector List (without product photos) */}
             <div style={{ display: 'flex', flexDirection: 'column' }}>
               {PRODUCTS.map((prod, idx) => {
                 const isActive = selectedProduct.id === prod.id;
@@ -658,26 +658,6 @@ export const LandingBelowTheFold: React.FC = () => {
                       transition: 'all 0.2s ease',
                     }}
                   >
-                    <div
-                      style={{
-                        width: '72px',
-                        height: '58px',
-                        flexShrink: 0,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      <img
-                        src={prod.image}
-                        alt={prod.name}
-                        width={64}
-                        height={58}
-                        loading="lazy"
-                        decoding="async"
-                        style={{ width: '64px', height: '58px', objectFit: 'contain' }}
-                      />
-                    </div>
                     <div style={{ flex: 1 }}>
                       <div style={{ marginBottom: '4px' }}>
                         <h3 style={{ fontSize: '17px', fontWeight: 700, color: '#0B2D42', margin: 0 }}>
@@ -700,34 +680,6 @@ export const LandingBelowTheFold: React.FC = () => {
                   <span>Lihat Katalog &amp; Pesan</span>
                   <span className="cta-arrow" aria-hidden="true">→</span>
                 </Link>
-              </div>
-            </div>
-
-            {/* Right: Big Showcase with fixed pedestal dimensions */}
-            <div className="product-showcase-col">
-              <div className="showcase-halo" />
-              <div
-                className="showcase-pedestal"
-                style={{
-                  minHeight: '360px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  padding: '30px 20px',
-                }}
-              >
-                <img
-                  key={selectedProduct.id}
-                  src={selectedProduct.image}
-                  alt={selectedProduct.name}
-                  className="showcase-main-img"
-                  width={440}
-                  height={330}
-                  loading="lazy"
-                  decoding="async"
-                  style={{ width: '100%', maxWidth: '380px', height: 'auto', aspectRatio: '4/3', objectFit: 'contain' }}
-                />
               </div>
             </div>
           </div>

@@ -384,9 +384,39 @@ export async function restartTelemetry(deviceId: string): Promise<TemboxDevice> 
   return { ...store.devices[idx] };
 }
 
+export function resetDashboardStore(): void {
+  if (typeof window !== 'undefined') {
+    const win = window as unknown as { __TEMBOX_DASHBOARD_STORE__?: StoreState };
+    delete win.__TEMBOX_DASHBOARD_STORE__;
+  }
+}
+
 export async function fetchAccount(): Promise<UserAccount> {
-  await simulateNetworkDelay(100);
-  return { ...getStore().account };
+  const store = getStore();
+  if (typeof window !== 'undefined') {
+    try {
+      const res = await fetch('/api/auth/session', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.authenticated && data.user && data.user.email) {
+          const fullName =
+            (data.user.name && String(data.user.name).trim()) ||
+            String(data.user.email).split('@')[0] ||
+            'Pengguna TEMBOX';
+          const email = String(data.user.email);
+          store.account = {
+            ...store.account,
+            fullName,
+            email,
+          };
+          return { ...store.account };
+        }
+      }
+    } catch {
+      // Fallback to in-memory store if offline
+    }
+  }
+  return { ...store.account };
 }
 
 export async function updateAccount(accountData: UpdateAccountPayload): Promise<UserAccount> {

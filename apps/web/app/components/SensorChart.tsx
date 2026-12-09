@@ -75,8 +75,9 @@ export const SensorChart: React.FC<SensorChartProps> = ({
 
     let active = true;
     setLoadingRange(true);
+    const reqLimit = selectedRange === '24h' || selectedRange === '7d' || selectedRange === '30d' ? 500 : 180;
     fetch(
-      `/api/telemetry?device_code=${encodeURIComponent(selectedDeviceCode)}&range=${selectedRange}&limit=120`,
+      `/api/telemetry?device_code=${encodeURIComponent(selectedDeviceCode)}&range=${selectedRange}&limit=${reqLimit}`,
       { cache: 'no-store' }
     )
       .then((res) => (res.ok ? res.json() : null))
@@ -108,7 +109,7 @@ export const SensorChart: React.FC<SensorChartProps> = ({
 
   // Combine fetched range logs with live stream (WIB UTC+7 day boundary)
   const rawPoints: TelemetryChartPoint[] = (() => {
-    const base = rangeLogs !== null ? rangeLogs : (selectedRange === 'today' ? telemetryLogs : []);
+    const base = rangeLogs !== null && rangeLogs.length > 0 ? rangeLogs : (selectedRange === 'yesterday' ? [] : telemetryLogs);
     if (selectedRange === 'yesterday') {
       return [...base]
         .filter((p) => isValidReading(Number(p.temperature_c)))

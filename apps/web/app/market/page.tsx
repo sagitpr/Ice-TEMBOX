@@ -161,47 +161,12 @@ export default function MarketPage() {
             <div
               key={prod.id}
               style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-                gap: '40px',
-                alignItems: 'center',
+                display: 'block',
                 paddingBottom: idx < MARKET_PRODUCTS.length - 1 ? '56px' : '0',
                 borderBottom: idx < MARKET_PRODUCTS.length - 1 ? '1px solid rgba(255, 255, 255, 0.1)' : 'none',
               }}
             >
-              {/* Product Visual */}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  padding: '28px 20px',
-                  position: 'relative',
-                }}
-              >
-                {prod.image ? (
-                  <img
-                    src={prod.image}
-                    alt={prod.name}
-                    width={380}
-                    height={285}
-                    loading="lazy"
-                    decoding="async"
-                    style={{
-                      maxWidth: '100%',
-                      maxHeight: '300px',
-                      objectFit: 'contain',
-                      filter: 'drop-shadow(0 20px 30px rgba(0, 0, 0, 0.45))',
-                    }}
-                  />
-                ) : (
-                  <div style={{ width: '280px', height: '220px', backgroundColor: '#0B2D42', borderRadius: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#7DDCE8', fontWeight: 700 }}>
-                    {prod.name}
-                  </div>
-                )}
-              </div>
-
-              {/* Product Details & Actions */}
+              {/* Product Details & Actions (without product photo) */}
               <div>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: '16px', marginBottom: '8px', flexWrap: 'wrap' }}>
                   <h2 style={{ fontSize: '28px', fontWeight: 800, color: '#FFFFFF', margin: 0 }}>

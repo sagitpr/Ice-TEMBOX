@@ -510,9 +510,9 @@ export async function GET(request: Request) {
 
     const { searchParams } = new URL(request.url);
     const range = searchParams.get('range') || '';
-    const defaultLimit = range ? 120 : 30;
-    const limit = Math.min(500, Math.max(5, Number(searchParams.get('limit') || defaultLimit)));
-    const deviceCode = searchParams.get('device_code') || '';
+    const defaultLimit = range === '24h' || range === '7d' || range === '30d' ? 500 : range ? 180 : 30;
+    const limit = Math.min(1000, Math.max(5, Number(searchParams.get('limit') || defaultLimit)));
+    const deviceCode = (searchParams.get('device_code') || '').trim().toUpperCase();
 
     // Compute time-range boundaries in WIB (UTC+7)
     const nowMs = Date.now();
@@ -550,7 +550,7 @@ export async function GET(request: Request) {
           .eq('user_id', authResult.user.id);
 
         if (deviceCode) {
-          devQuery = devQuery.eq('device_code', deviceCode);
+          devQuery = devQuery.or(`device_code.eq.${deviceCode},serial_number.eq.${deviceCode}`);
         } else {
           devQuery = devQuery.limit(1);
         }
