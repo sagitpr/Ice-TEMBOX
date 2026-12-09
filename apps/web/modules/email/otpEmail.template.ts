@@ -14,7 +14,7 @@ export interface OtpEmailOptions {
 export function buildOtpVerificationEmail({
   otpCode,
   recipientName,
-  bannerUrl = 'https://ice-tembox.vercel.app/assets/Verifikasi-OTP-TEMBOX.png',
+  bannerUrl = 'https://www.ice-tembox.web.id/assets/Verifikasi-OTP-TEMBOX.png',
   purposeTitle = 'Verifikasi Akun',
   purposeMessage,
 }: OtpEmailOptions): string {

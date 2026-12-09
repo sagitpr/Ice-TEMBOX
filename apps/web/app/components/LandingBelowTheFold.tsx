@@ -32,25 +32,31 @@ const box2Img = getSrc(box2ImgRaw);
 const box3Img = getSrc(box3ImgRaw);
 const heroVideo = getSrc(heroVideoRaw);
 
-// Product variants data
+// Product variants data (without product photos)
 const PRODUCTS = [
   {
     id: 'mini',
     name: 'TEMBOX Mini',
     desc: 'Cocok untuk nelayan skala kecil dan penyimpanan sederhana.',
-    image: box1Img,
+    sensor: '1x Probe DS18B20 + MicroSD & RTC',
+    connectivity: 'Wi-Fi 2.4GHz + Hotspot Pairing',
+    price: 'Rp 750.000',
   },
   {
     id: 'pro',
     name: 'TEMBOX Pro',
     desc: 'Untuk usaha menengah dengan fitur lengkap dan konektivitas stabil.',
-    image: box2Img,
+    sensor: '2x Probe DS18B20 + MicroSD 16GB & RTC',
+    connectivity: 'Wi-Fi Long-Range + 4G LTE Auto-Sync',
+    price: 'Rp 1.450.000',
   },
   {
     id: 'enterprise',
     name: 'TEMBOX Enterprise',
     desc: 'Solusi untuk industri dan rantai distribusi perikanan skala besar.',
-    image: box3Img,
+    sensor: 'Hingga 6x Probe DS18B20 + MicroSD 32GB',
+    connectivity: 'Hybrid Wi-Fi + 4G LTE + Satellite MQTT',
+    price: 'Rp 3.200.000',
   },
 ];
 
@@ -628,59 +634,79 @@ export const LandingBelowTheFold: React.FC = () => {
             </p>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', maxWidth: '760px' }}>
-            {/* Clean Interactive Product Selector List (without product photos) */}
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              {PRODUCTS.map((prod, idx) => {
-                const isActive = selectedProduct.id === prod.id;
-                return (
-                  <div
-                    key={prod.id}
-                    onClick={() => setSelectedProduct(prod)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelectedProduct(prod);
-                      }
-                    }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '20px',
-                      padding: '22px 16px',
-                      borderTop: idx === 0 ? '1px solid #E2EDF4' : 'none',
-                      borderBottom: '1px solid #E2EDF4',
-                      borderLeft: isActive ? '3px solid #0284C7' : '3px solid transparent',
-                      backgroundColor: isActive ? '#F8FAFD' : 'transparent',
-                      cursor: 'pointer',
-                      transition: 'all 0.2s ease',
-                    }}
-                  >
-                    <div style={{ flex: 1 }}>
-                      <div style={{ marginBottom: '4px' }}>
-                        <h3 style={{ fontSize: '17px', fontWeight: 700, color: '#0B2D42', margin: 0 }}>
+          <div style={{ width: '100%' }}>
+            {/* Clean Full-Width Variant Comparison Table */}
+            <div style={{ width: '100%', overflowX: 'auto', border: '1px solid #E2EDF4', borderRadius: '12px', backgroundColor: '#FFFFFF' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', minWidth: '680px' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#F8FAFD', borderBottom: '1px solid #E2EDF4' }}>
+                    <th style={{ padding: '16px 20px', fontSize: '12px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                      Varian
+                    </th>
+                    <th style={{ padding: '16px 20px', fontSize: '12px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                      Kebutuhan &amp; Skala
+                    </th>
+                    <th style={{ padding: '16px 20px', fontSize: '12px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                      Sensor &amp; Penyimpanan
+                    </th>
+                    <th style={{ padding: '16px 20px', fontSize: '12px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                      Konektivitas
+                    </th>
+                    <th style={{ padding: '16px 20px', fontSize: '12px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.06em', textAlign: 'right' }}>
+                      Harga
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {PRODUCTS.map((prod, idx) => {
+                    const isActive = selectedProduct.id === prod.id;
+                    return (
+                      <tr
+                        key={prod.id}
+                        onClick={() => setSelectedProduct(prod)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedProduct(prod);
+                          }
+                        }}
+                        style={{
+                          borderBottom: idx < PRODUCTS.length - 1 ? '1px solid #E2EDF4' : 'none',
+                          backgroundColor: isActive ? '#F8FAFD' : '#FFFFFF',
+                          boxShadow: isActive ? 'inset 3px 0 0 #0284C7' : 'none',
+                          cursor: 'pointer',
+                          transition: 'background-color 0.2s ease',
+                        }}
+                      >
+                        <td style={{ padding: '20px', fontSize: '16px', fontWeight: 700, color: '#0B2D42', whiteSpace: 'nowrap' }}>
                           {prod.name}
-                        </h3>
-                      </div>
-                      <p style={{ fontSize: '14px', color: '#64748B', lineHeight: 1.5, margin: 0 }}>
-                        {prod.desc}
-                      </p>
-                    </div>
-                    <span style={{ color: isActive ? '#0284C7' : '#94A3B8', fontSize: '18px' }}>
-                      →
-                    </span>
-                  </div>
-                );
-              })}
+                        </td>
+                        <td style={{ padding: '20px', fontSize: '14px', color: '#475569', lineHeight: 1.5 }}>
+                          {prod.desc}
+                        </td>
+                        <td style={{ padding: '20px', fontSize: '13.5px', color: '#334155', lineHeight: 1.5 }}>
+                          {prod.sensor}
+                        </td>
+                        <td style={{ padding: '20px', fontSize: '13.5px', color: '#334155', lineHeight: 1.5 }}>
+                          {prod.connectivity}
+                        </td>
+                        <td style={{ padding: '20px', fontSize: '15px', fontWeight: 700, color: '#0284C7', textAlign: 'right', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                          {prod.price}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
 
-              <div>
-                <Link className="btn-pill-outline mt-8" href="/market">
-                  <span>Lihat Katalog &amp; Pesan</span>
-                  <span className="cta-arrow" aria-hidden="true">→</span>
-                </Link>
-              </div>
+            <div>
+              <Link className="btn-pill-outline mt-8" href="/market">
+                <span>Lihat Katalog &amp; Pesan</span>
+                <span className="cta-arrow" aria-hidden="true">→</span>
+              </Link>
             </div>
           </div>
         </div>

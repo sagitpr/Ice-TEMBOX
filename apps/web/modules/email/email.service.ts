@@ -390,6 +390,9 @@ export async function sendCriticalThermalAlertEmail(
       text: `Halo ${recipient},\n\nPERINGATAN BAHAYA RANTAI DINGIN!\n\nPerangkat: ${params.deviceName} (${params.deviceCode})\nSuhu Terbaca: ${params.temperatureC.toFixed(1)}°C\nBatas Kritis: ${params.critThreshold.toFixed(1)}°C\n\nSegera periksa kondisi es pada palka ikan Anda. Anda dapat membungkam alarm buzzer melalui halaman Notifikasi di dashboard TEMBOX.\n\nSalam,\nSistem Monitoring TEMBOX`,
       html: `
         <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; background: #071A27; color: #E2E8F0; padding: 24px; border-radius: 12px; border: 1px solid #EF4444;">
+          <div style="margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,0.1);">
+            <img src="https://www.ice-tembox.web.id/LogoTembox-Horizontal.png" alt="TEMBOX" height="28" style="display: block; height: 28px; width: auto; border: 0;" />
+          </div>
           <h2 style="color: #FCA5A5; margin-top: 0;">Peringatan Bahaya: Suhu Palka Kritis</h2>
           <p>Halo <strong>${recipient}</strong>,</p>
           <p>Sistem pemantauan TEMBOX mendeteksi suhu palka telah melewati batas kritis yang ditentukan:</p>
