@@ -80,9 +80,14 @@ export default function NotifikasiView({ onNavigateTab }: NotifikasiViewProps) {
     loadDevices();
     loadNotifications();
 
-    // Listen to window event if topbar bell triggers updates
-    const handleRefresh = () => {
-      loadNotifications();
+    // Listen to window event if topbar bell or live MQTT triggers updates
+    const handleRefresh = (e: Event) => {
+      const detail = (e as CustomEvent<HeaderNotificationItem[]>).detail;
+      if (Array.isArray(detail)) {
+        setNotifications(detail);
+      } else {
+        loadNotifications();
+      }
     };
     window.addEventListener('tembox:notifications-updated', handleRefresh);
 

@@ -264,6 +264,7 @@ void saveHmacSecretToNvs(const String& secret) {
 }
 
 void renderLcdPage();
+void fastResyncLcd4Bit();
 void printLcdLine(uint8_t row, const char* text);
 void printLcdLine(uint8_t row, const String& text);
 
@@ -1005,12 +1006,12 @@ void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
 }
 
 void connectWiFi() {
-  // Inisialisasi Wi-Fi stabil (tanpa sleep & tanpa cleanConnect yang memutus sesi)
+  // Inisialisasi Wi-Fi stabil (matikan autoReconnect saat WiFiManager mencoba konek agar tidak bentrok)
   WiFi.onEvent(onWiFiEvent);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  WiFi.setAutoReconnect(true);
-  WiFi.setTxPower(WIFI_POWER_17dBm);
+  WiFi.setAutoReconnect(false);
+  WiFi.setTxPower(WIFI_POWER_15dBm);
   delay(200);
 
   printLcdLine(0, "ICE-TEMBOX v2.0");
@@ -1040,6 +1041,8 @@ void connectWiFi() {
   wm.setAPCallback([](WiFiManager* myWiFiManager) {
     isWifiSetupMode = true;
     setRgbColor(0, 0, 1);
+    delay(150); // Tunggu lonjakan arus awal SoftAP reda sebelum menulis ke LCD
+    fastResyncLcd4Bit();
     printLcdLine(0, "Setup Wi-Fi Dulu");
     printLcdLine(1, "AP: TEMBOX-SETUP");
     Serial.println("[WiFiManager] Hubungkan HP ke Wi-Fi TEMBOX-SETUP lalu buka 192.168.4.1");
@@ -1051,7 +1054,7 @@ void connectWiFi() {
   if (connected) {
     WiFi.setSleep(false);
     WiFi.setAutoReconnect(true);
-    WiFi.setTxPower(WIFI_POWER_17dBm);
+    WiFi.setTxPower(WIFI_POWER_15dBm);
     Serial.printf("[WiFiManager] Terhubung! IP: %s\n", WiFi.localIP().toString().c_str());
   } else {
     Serial.println("[WiFiManager] Timeout 120s. Lanjut mode Offline MicroSD Logging.");

@@ -10,7 +10,7 @@ import React, {
 } from 'react';
 import mqtt, { type MqttClient } from 'mqtt';
 import { getSupabaseClient } from '../modules/supabase/supabaseClient';
-import type { TemboxDevice } from '../lib/services/dashboardService';
+import { pushLiveNotification, type TemboxDevice } from '../lib/services/dashboardService';
 
 export interface TelemetryLogItem {
   id?: number | string;
@@ -106,6 +106,9 @@ export const TemboxProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const lastSeenAtRef = useRef<number | null>(null);
   const selectedDeviceRef = useRef<string | null>(null);
   selectedDeviceRef.current = selectedDeviceCode;
+  const settingsRef = useRef<TemboxGlobalSettings>(settings);
+  settingsRef.current = settings;
+  const lastThermalTierRef = useRef<'AMAN' | 'WASPADA' | 'BAHAYA' | null>(null);
 
   const clientRef = useRef<MqttClient | null>(null);
   const pendingPingsRef = useRef<Map<string, number>>(new Map());
@@ -212,6 +215,48 @@ export const TemboxProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
 
       const activeCode = selectedDeviceRef.current;
+      if (point.isLive && temp > -15 && temp < 85 && activeCode) {
+        const { warnThreshold, critThreshold } = settingsRef.current;
+        const nextTier: 'AMAN' | 'WASPADA' | 'BAHAYA' =
+          temp > critThreshold ? 'BAHAYA' : temp > warnThreshold ? 'WASPADA' : 'AMAN';
+        const prevTier = lastThermalTierRef.current;
+        if (prevTier !== nextTier && (prevTier !== null || nextTier !== 'AMAN')) {
+          lastThermalTierRef.current = nextTier;
+          const nowDate = new Date();
+          const timeStr =
+            nowDate.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false }) + ' WIB';
+          const title =
+            nextTier === 'BAHAYA'
+              ? 'Peringatan Bahaya: Suhu Palka Melewati Batas Kritis'
+              : nextTier === 'WASPADA'
+                ? 'Peringatan Waspada: Suhu Palka Mendekati Batas'
+                : 'Status Aman: Suhu Palka Kembali Terjaga';
+          const message =
+            nextTier === 'BAHAYA'
+              ? `Suhu pada ${activeCode} mencapai ${temp.toFixed(1)}°C (melewati batas kritis ${critThreshold.toFixed(1)}°C). Segera periksa kondisi es palka.`
+              : nextTier === 'WASPADA'
+                ? `Suhu pada ${activeCode} naik ke ${temp.toFixed(1)}°C (melewati batas waspada ${warnThreshold.toFixed(1)}°C).`
+                : `Suhu pada ${activeCode} kembali normal di ${temp.toFixed(1)}°C (<= ${warnThreshold.toFixed(1)}°C).`;
+          pushLiveNotification({
+            id: `live-${nextTier}-${Date.now()}`,
+            title,
+            message,
+            time: timeStr,
+            severity: nextTier === 'BAHAYA' ? 'critical' : nextTier === 'WASPADA' ? 'warning' : 'success',
+            category: nextTier === 'AMAN' ? 'info' : 'warning',
+            unread: true,
+            deviceId: activeCode,
+            deviceName: activeCode,
+            triggerValue: `${temp.toFixed(1)}°C`,
+            actionType: nextTier === 'BAHAYA' ? 'mute_buzzer' : 'view_diagnostics',
+            channelSent: 'Live MQTT',
+            createdAt: nowDate.toISOString(),
+          });
+        } else if (prevTier === null) {
+          lastThermalTierRef.current = nextTier;
+        }
+      }
+
       if (activeCode && (point.isLive || (!isNaN(recMs) && Date.now() - recMs <= OFFLINE_THRESHOLD_MS))) {
         setDevices((prev) =>
           prev.map((d) =>

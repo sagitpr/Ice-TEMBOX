@@ -475,6 +475,23 @@ export async function toggleNotificationSettings(
   return { ...store.notifSettings };
 }
 
+export function pushLiveNotification(item: HeaderNotificationItem): HeaderNotificationItem[] {
+  const store = getStore();
+  const top = store.notifications[0];
+  if (
+    top &&
+    top.title === item.title &&
+    top.deviceId === item.deviceId &&
+    top.createdAt &&
+    Date.now() - new Date(top.createdAt).getTime() < 15000
+  ) {
+    return store.notifications;
+  }
+  store.notifications = [item, ...store.notifications].slice(0, 40);
+  emitStoreEvent('tembox:notifications-updated', store.notifications);
+  return store.notifications;
+}
+
 export async function fetchHeaderNotifications(): Promise<HeaderNotificationItem[]> {
   try {
     const res = await fetch('/api/notifications', { cache: 'no-store' });

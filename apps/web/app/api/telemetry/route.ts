@@ -426,6 +426,24 @@ export async function POST(request: Request) {
             },
           });
         }
+      } else if (!isSensorError && temperatureC > warnThreshold && temperatureC <= critThreshold) {
+        await logActivityIfNotSpam({
+          admin,
+          userId: device.user_id,
+          deviceId: device.id,
+          deviceCode,
+          category: 'Peringatan',
+          title: 'Peringatan Waspada: Suhu Palka Mendekati Batas',
+          description: `Suhu pada ${device.device_name || deviceCode} mencapai ${temperatureC.toFixed(1)}°C (melewati batas waspada ${warnThreshold.toFixed(1)}°C).`,
+          status: 'Waspada',
+          metadata: { temperature_c: temperatureC, warn_threshold: warnThreshold },
+          alsoNotify: {
+            severity: 'warning',
+            triggerValue: `${temperatureC.toFixed(1)}°C`,
+            actionType: 'view_diagnostics',
+            channelSent: 'Dashboard Only',
+          },
+        });
       }
 
       // Hardware error tracking with 5-minute anti-spam deduplication
