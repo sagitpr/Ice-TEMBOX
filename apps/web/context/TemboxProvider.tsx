@@ -106,6 +106,8 @@ export const TemboxProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const lastSeenAtRef = useRef<number | null>(null);
   const selectedDeviceRef = useRef<string | null>(null);
   selectedDeviceRef.current = selectedDeviceCode;
+  const devicesRef = useRef<TemboxDevice[]>([]);
+  devicesRef.current = devices;
   const settingsRef = useRef<TemboxGlobalSettings>(settings);
   settingsRef.current = settings;
   const lastThermalTierRef = useRef<'AMAN' | 'WASPADA' | 'BAHAYA' | null>(null);
@@ -539,6 +541,18 @@ export const TemboxProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           (payload) => {
             const row = payload.new as Record<string, unknown>;
             if (!row || typeof row.temperature_c !== 'number') return;
+            const activeCode = selectedDeviceRef.current;
+            const matchedDev = devicesRef.current.find(
+              (d) => d.serialNumber === activeCode || d.id === activeCode
+            );
+            if (
+              matchedDev &&
+              row.device_id &&
+              String(row.device_id) !== matchedDev.id &&
+              String(row.device_id) !== matchedDev.serialNumber
+            ) {
+              return;
+            }
             ingestTelemetryPoint({
               id: row.id as number | string | undefined,
               msg_id: typeof row.msg_id === 'string' ? row.msg_id : null,
