@@ -30,12 +30,16 @@ export const HeroAtmosphere: React.FC = () => {
       const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 100);
       camera.position.z = 18;
 
-      renderer = new THREE.WebGLRenderer({
-        canvas,
-        alpha: true,
-        antialias: true,
-        powerPreference: 'high-performance',
-      });
+      try {
+        renderer = new THREE.WebGLRenderer({
+          canvas,
+          alpha: true,
+          antialias: true,
+          powerPreference: 'high-performance',
+        });
+      } catch {
+        return;
+      }
       renderer.setSize(width, height);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
